@@ -93,6 +93,9 @@ def validate_username(username):
     - Chỉ gồm chữ, số và dấu gạch dưới.
     """
 
+    if not isinstance(username, str):
+        raise ValueError("Tên đăng nhập không hợp lệ.")
+
     username = username.strip()
 
     if not re.fullmatch(r"[A-Za-z0-9_]{4,30}", username):
@@ -116,14 +119,23 @@ def validate_password(password):
     - Có ít nhất một chữ số.
     """
 
+    if not isinstance(password, str):
+        raise ValueError("Mật khẩu không hợp lệ.")
+
     if len(password) < 8:
-        raise ValueError("Mật khẩu phải có ít nhất 8 ký tự.")
+        raise ValueError(
+            "Mật khẩu phải có ít nhất 8 ký tự."
+        )
 
     if not re.search(r"[A-Za-z]", password):
-        raise ValueError("Mật khẩu phải có ít nhất một chữ cái.")
+        raise ValueError(
+            "Mật khẩu phải có ít nhất một chữ cái."
+        )
 
     if not re.search(r"\d", password):
-        raise ValueError("Mật khẩu phải có ít nhất một chữ số.")
+        raise ValueError(
+            "Mật khẩu phải có ít nhất một chữ số."
+        )
 
     return True
 
@@ -143,7 +155,9 @@ def create_user(username, password, role="user"):
     validate_password(password)
 
     if role not in ("user", "admin"):
-        raise ValueError("Vai trò tài khoản không hợp lệ.")
+        raise ValueError(
+            "Vai trò tài khoản không hợp lệ."
+        )
 
     password_hash = hash_password(password)
 
@@ -169,7 +183,9 @@ def create_user(username, password, role="user"):
         return True
 
     except sqlite3.IntegrityError:
-        raise ValueError("Tên đăng nhập đã tồn tại.")
+        raise ValueError(
+            "Tên đăng nhập đã tồn tại."
+        )
 
     finally:
         conn.close()
@@ -187,7 +203,16 @@ def authenticate_user(username, password):
     Trả về None nếu thất bại.
     """
 
+    if not isinstance(username, str):
+        return None
+
+    if not isinstance(password, str):
+        return None
+
     username = username.strip()
+
+    if not username or not password:
+        return None
 
     conn = get_connection()
 
@@ -208,7 +233,10 @@ def authenticate_user(username, password):
         if not user:
             return None
 
-        if not verify_password(password, user["password_hash"]):
+        if not verify_password(
+            password,
+            user["password_hash"]
+        ):
             return None
 
         return {
@@ -266,6 +294,10 @@ def get_user_by_id(user_id):
 # =====================================================
 
 def is_logged_in():
+    """
+    Kiểm tra người dùng đã đăng nhập hay chưa.
+    """
+
     return (
         "user" in st.session_state
         and st.session_state["user"] is not None
@@ -273,6 +305,10 @@ def is_logged_in():
 
 
 def get_current_user():
+    """
+    Trả về thông tin người dùng hiện tại.
+    """
+
     if not is_logged_in():
         return None
 
@@ -284,9 +320,26 @@ def get_current_user():
 # =====================================================
 
 def is_admin():
+    """
+    Kiểm tra người dùng hiện tại có quyền Admin không.
+    """
+
     user = get_current_user()
 
-    return user is not None and user.get("role") == "admin"
+    if user is None:
+        return False
+
+    # Kiểm tra quyền mới nhất trong database.
+    latest_user = get_user_by_id(user["id"])
+
+    if latest_user is None:
+        st.session_state.pop("user", None)
+        return False
+
+    # Cập nhật lại thông tin quyền trong session.
+    st.session_state["user"] = latest_user
+
+    return latest_user.get("role") == "admin"
 
 
 def require_login():
@@ -295,7 +348,9 @@ def require_login():
     """
 
     if not is_logged_in():
-        st.warning("Vui lòng đăng nhập để sử dụng chức năng này.")
+        st.warning(
+            "Vui lòng đăng nhập để sử dụng chức năng này."
+        )
         st.stop()
 
 
@@ -307,7 +362,9 @@ def require_admin():
     require_login()
 
     if not is_admin():
-        st.error("Bạn không có quyền truy cập trang quản trị.")
+        st.error(
+            "Bạn không có quyền truy cập trang quản trị."
+        )
         st.stop()
 
 
@@ -320,7 +377,8 @@ def logout():
     Xóa thông tin đăng nhập khỏi session.
     """
 
-    st.session_state.pop("user", None")
+    st.session_state.pop("user", None)
+
     st.rerun()
 
 
@@ -343,7 +401,8 @@ def create_admin_from_secrets():
         admin_username = st.secrets["admin"]["username"]
         admin_password = st.secrets["admin"]["password"]
 
-    except (KeyError, FileNotFoundError):
+    except Exception:
+        # Chưa cấu hình Secrets thì không tạo Admin.
         return False
 
     if not admin_username or not admin_password:
@@ -359,7 +418,11 @@ def create_admin_from_secrets():
         cursor = conn.cursor()
 
         cursor.execute(
-            "SELECT id, role FROM users WHERE username = ?",
+            """
+            SELECT id, role
+            FROM users
+            WHERE username = ?
+            """,
             (admin_username,)
         )
 
@@ -367,8 +430,6 @@ def create_admin_from_secrets():
 
         if existing_user:
             # Không tự động nâng quyền tài khoản đã tồn tại.
-            # Nếu tài khoản này không phải admin, cần xử lý
-            # phân quyền bằng một quy trình quản trị an toàn.
             return existing_user["role"] == "admin"
 
     finally:
@@ -393,13 +454,26 @@ def show_auth_page():
     """
 
     st.title("FinSave")
-    st.subheader("Đăng nhập tài khoản")
+
+    st.subheader(
+        "Chào mừng bạn đến với FinSave"
+    )
+
+    st.write(
+        "Công cụ tính toán và quản lý kế hoạch tiết kiệm."
+    )
 
     login_tab, register_tab = st.tabs(
         ["Đăng nhập", "Đăng ký"]
     )
 
+    # -------------------------------------------------
+    # TAB 1: ĐĂNG NHẬP
+    # -------------------------------------------------
+
     with login_tab:
+
+        st.subheader("Đăng nhập tài khoản")
 
         with st.form("login_form"):
 
@@ -422,27 +496,42 @@ def show_auth_page():
             if submitted:
 
                 if not username or not password:
-                    st.error("Vui lòng nhập đầy đủ thông tin.")
+
+                    st.error(
+                        "Vui lòng nhập đầy đủ thông tin."
+                    )
 
                 else:
+
                     user = authenticate_user(
                         username,
                         password
                     )
 
                     if user:
+
                         st.session_state["user"] = user
 
-                        st.success("Đăng nhập thành công!")
+                        st.success(
+                            "Đăng nhập thành công!"
+                        )
 
                         st.rerun()
 
                     else:
+
                         st.error(
-                            "Tên đăng nhập hoặc mật khẩu không chính xác."
+                            "Tên đăng nhập hoặc mật khẩu "
+                            "không chính xác."
                         )
 
+    # -------------------------------------------------
+    # TAB 2: ĐĂNG KÝ
+    # -------------------------------------------------
+
     with register_tab:
+
+        st.subheader("Tạo tài khoản mới")
 
         with st.form("register_form"):
 
@@ -471,16 +560,24 @@ def show_auth_page():
             if register_submitted:
 
                 if not new_username or not new_password:
-                    st.error("Vui lòng nhập đầy đủ thông tin.")
+
+                    st.error(
+                        "Vui lòng nhập đầy đủ thông tin."
+                    )
 
                 elif new_password != confirm_password:
-                    st.error("Mật khẩu xác nhận không khớp.")
+
+                    st.error(
+                        "Mật khẩu xác nhận không khớp."
+                    )
 
                 else:
+
                     try:
+
                         create_user(
-                            new_username,
-                            new_password,
+                            username=new_username,
+                            password=new_password,
                             role="user"
                         )
 
@@ -490,4 +587,5 @@ def show_auth_page():
                         )
 
                     except ValueError as error:
+
                         st.error(str(error))
