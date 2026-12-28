@@ -1,11 +1,18 @@
 
+
 import streamlit as st
 import pandas as pd
 import plotly.express as px
 
 from datetime import datetime
 from database import get_connection
-from auth import is_logged_in, get_current_user, is_admin
+
+from auth import (
+    is_logged_in,
+    get_current_user,
+    is_admin,
+    create_admin_from_secrets
+)
 
 
 # ==========================================
@@ -20,20 +27,62 @@ st.set_page_config(
 
 
 # ==========================================
-# 2. ADMIN AUTHENTICATION
+# 2. INITIALIZE ADMIN ACCOUNT
+# ==========================================
+
+# Phải chạy trước khi kiểm tra quyền Admin
+admin_initialized = create_admin_from_secrets()
+
+if not admin_initialized:
+    st.error(
+        "Không thể khởi tạo Admin. "
+        "Hãy kiểm tra cấu hình Secrets trên Streamlit Cloud."
+    )
+    st.stop()
+
+
+# ==========================================
+# 3. CHECK LOGIN
 # ==========================================
 
 if not is_logged_in():
 
     st.warning("Vui lòng đăng nhập để tiếp tục.")
+
     st.stop()
 
-if not is_admin():
 
-    st.error("Bạn không có quyền truy cập trang quản trị.")
-    st.stop()
+# ==========================================
+# 4. CHECK ADMIN PERMISSION
+# ==========================================
 
 admin = get_current_user()
+
+if not admin or admin.get("role") != "admin":
+
+    st.error(
+        "Bạn không có quyền truy cập trang quản trị."
+    )
+
+    st.info(
+        "Hãy đăng xuất và đăng nhập bằng tài khoản Admin."
+    )
+
+    st.stop()
+
+
+st.success(
+    f"Đăng nhập Admin thành công: {admin['username']}"
+)
+
+
+# ==========================================
+# 5. DATABASE FUNCTIONS
+# ==========================================
+
+# Giữ nguyên toàn bộ code từ mục
+# DATABASE FUNCTIONS trở xuống của file cũ.
+
 
 
 # ==========================================
