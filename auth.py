@@ -1,52 +1,21 @@
 
 import streamlit as st
-import hashlib
-import secrets
 import re
-from datetime import datetime, timezone
+from supabase import create_client
 
-from database import get_supabase
+from database import get_supabase, get_user_profile
 
 
 # =====================================================
-# 1. PASSWORD SECURITY
+# 1. SUPABASE AUTH CLIENT
 # =====================================================
 
-def hash_password(password):
-    """Hash password using PBKDF2."""
+def get_auth_client():
+    """
+    Lấy Supabase client dùng cho xác thực.
+    """
 
-    salt = secrets.token_hex(16)
-
-    password_hash = hashlib.pbkdf2_hmac(
-        "sha256",
-        password.encode("utf-8"),
-        salt.encode("utf-8"),
-        310000
-    ).hex()
-
-    return f"{salt}${password_hash}"
-
-
-def verify_password(password, stored_hash):
-    """Verify password against stored hash."""
-
-    try:
-        salt, password_hash = stored_hash.split("$")
-
-        check_hash = hashlib.pbkdf2_hmac(
-            "sha256",
-            password.encode("utf-8"),
-            salt.encode("utf-8"),
-            310000
-        ).hex()
-
-        return secrets.compare_digest(
-            check_hash,
-            password_hash
-        )
-
-    except Exception:
-        return False
+    return get_supabase()
 
 
 # =====================================================
@@ -54,38 +23,54 @@ def verify_password(password, stored_hash):
 # =====================================================
 
 def validate_username(username):
-
-    if not username:
-        return False, "Vui lòng nhập tên đăng nhập."
+    username = username.strip()
 
     if len(username) < 4 or len(username) > 30:
-        return False, "Tên đăng nhập phải từ 4 đến 30 ký tự."
+        return False, "Tên đăng nhập phải có từ 4 đến 30 ký tự."
 
-    if not re.match(r"^[a-zA-Z0-9_]+$", username):
-        return False, "Chỉ sử dụng chữ cái, số và dấu gạch dưới."
+    if not re.fullmatch(r"[A-Za-z0-9_]+", username):
+        return False, "Tên đăng nhập chỉ được chứa chữ, số và dấu gạch dưới."
 
     return True, ""
 
 
 def validate_password(password):
-
     if len(password) < 8:
         return False, "Mật khẩu phải có ít nhất 8 ký tự."
 
     if not re.search(r"[A-Za-z]", password):
         return False, "Mật khẩu phải có ít nhất một chữ cái."
 
-    if not re.search(r"\d", password):
+    if not re.search(r"[0-9]", password):
         return False, "Mật khẩu phải có ít nhất một chữ số."
 
     return True, ""
 
 
+def username_to_email(username):
+    """
+    Chuyển username thành email nội bộ để Supabase Auth
+    có thể xác thực bằng username và password.
+
+    Ví dụ: khoi -> khoi@finsave.local
+    """
+
+    return f"{username.strip().lower()}@finsave.local"
+
+
 # =====================================================
-# 3. CREATE USER
+# 3. REGISTER USER
 # =====================================================
 
 def create_user(username, password, role="user"):
+    """
+    Tạo tài khoản người dùng bằng Supabase Auth.
+
+    Người đăng ký luôn được cấp quyền user.
+    Không cho phép tự đăng ký tài khoản admin.
+    """
+
+    username = username.strip()
 
     valid, message = validate_username(username)
 
@@ -97,172 +82,140 @@ def create_user(username, password, role="user"):
     if not valid:
         return False, message
 
-    username = username.strip().lower()
-
-    # Không cho người dùng tự đăng ký tài khoản Admin
     if role != "user":
-        return False, "Không được phép tự đăng ký quyền Admin."
-
-    supabase = get_supabase()
+        return False, "Không được phép tự đăng ký tài khoản Admin."
 
     try:
-        existing = (
-            supabase.table("profiles")
-            .select("id")
-            .eq("username", username)
-            .execute()
-        )
+        client = get_auth_client()
 
-        if existing.data:
-            return False, "Tên đăng nhập đã tồn tại."
-
-        # Supabase Auth sử dụng email để đăng nhập.
-        # Tài khoản FinSave hiện dùng username nên tạo email nội bộ.
-        email = f"{username}@finsave.local"
-
-        result = supabase.auth.sign_up({
-            "email": email,
-            "password": password
+        response = client.auth.sign_up({
+            "email": username_to_email(username),
+            "password": password,
+            "options": {
+                "data": {
+                    "username": username,
+                    "role": "user"
+                }
+            }
         })
 
-        if not result.user:
+        if not response.user:
             return False, "Không thể tạo tài khoản."
 
-        user_id = str(result.user.id)
-
-        # Lưu thông tin hồ sơ
-        supabase.table("profiles").insert({
-            "id": user_id,
-            "username": username,
-            "role": "user"
-        }).execute()
-
-        return True, "Đăng ký tài khoản thành công!"
+        return True, "Đăng ký thành công! Bạn có thể đăng nhập."
 
     except Exception as e:
-        return False, f"Lỗi đăng ký: {str(e)}"
+        error = str(e).lower()
+
+        if "already registered" in error or "already exists" in error:
+            return False, "Tên đăng nhập đã được sử dụng."
+
+        return False, f"Đăng ký thất bại: {e}"
 
 
 # =====================================================
-# 4. AUTHENTICATE USER
+# 4. LOGIN USER
 # =====================================================
 
 def authenticate_user(username, password):
+    """
+    Đăng nhập thông qua Supabase Authentication.
+    """
 
-    username = username.strip().lower()
+    username = username.strip()
 
-    supabase = get_supabase()
+    if not username or not password:
+        return False, "Vui lòng nhập đầy đủ thông tin."
 
     try:
-        email = f"{username}@finsave.local"
+        client = get_auth_client()
 
-        result = supabase.auth.sign_in_with_password({
-            "email": email,
+        response = client.auth.sign_in_with_password({
+            "email": username_to_email(username),
             "password": password
         })
 
-        if not result.user:
-            return None
+        if not response.user or not response.session:
+            return False, "Tên đăng nhập hoặc mật khẩu không đúng."
 
-        user_id = str(result.user.id)
+        user_id = str(response.user.id)
 
-        profile = (
-            supabase.table("profiles")
-            .select("*")
-            .eq("id", user_id)
-            .single()
-            .execute()
-        )
+        profile = get_user_profile(user_id)
 
-        if not profile.data:
-            return None
+        if not profile:
+            return False, (
+                "Đăng nhập thành công nhưng chưa tìm thấy hồ sơ người dùng. "
+                "Hãy kiểm tra trigger tạo profile trong Supabase."
+            )
 
-        user = profile.data
-
-        return {
+        user_data = {
             "id": user_id,
-            "username": user["username"],
-            "role": user.get("role", "user")
+            "username": profile.get("username", username),
+            "role": profile.get("role", "user"),
+            "email": response.user.email
         }
 
+        st.session_state["user"] = user_data
+        st.session_state["supabase_access_token"] = (
+            response.session.access_token
+        )
+        st.session_state["supabase_refresh_token"] = (
+            response.session.refresh_token
+        )
+
+        return True, "Đăng nhập thành công!"
+
+    except Exception:
+        return False, "Đăng nhập thất bại. Hãy kiểm tra tên đăng nhập và mật khẩu."
+
+
+# =====================================================
+# 5. GET USER
+# =====================================================
+
+def get_user_by_id(user_id):
+    try:
+        return get_user_profile(str(user_id))
     except Exception:
         return None
 
 
-# =====================================================
-# 5. SESSION MANAGEMENT
-# =====================================================
-
-def is_logged_in():
-
-    return st.session_state.get("user") is not None
-
-
 def get_current_user():
+    """
+    Lấy thông tin người dùng đang đăng nhập.
+    """
 
     return st.session_state.get("user")
 
 
-def get_user_by_id(user_id):
+def is_logged_in():
+    return st.session_state.get("user") is not None
 
-    supabase = get_supabase()
 
-    try:
-        result = (
-            supabase.table("profiles")
-            .select("*")
-            .eq("id", str(user_id))
-            .single()
-            .execute()
-        )
-
-        return result.data
-
-    except Exception:
-        return None
-
+# =====================================================
+# 6. ROLE PERMISSION
+# =====================================================
 
 def is_admin():
-
-    if not is_logged_in():
-        return False
-
     user = get_current_user()
 
-    # Đọc lại quyền từ Supabase để tránh dùng role cũ trong session
-    profile = get_user_by_id(user["id"])
-
-    if not profile:
+    if not user:
         return False
 
-    user["role"] = profile.get("role", "user")
+    return user.get("role") == "admin"
 
-    st.session_state["user"] = user
-
-    return user["role"] == "admin"
-
-
-# =====================================================
-# 6. ACCESS CONTROL
-# =====================================================
 
 def require_login():
-
     if not is_logged_in():
-
         st.warning("Vui lòng đăng nhập để sử dụng chức năng này.")
-
         st.stop()
 
 
 def require_admin():
-
     require_login()
 
     if not is_admin():
-
         st.error("Bạn không có quyền truy cập trang quản trị.")
-
         st.stop()
 
 
@@ -271,202 +224,128 @@ def require_admin():
 # =====================================================
 
 def logout():
-
     try:
-        supabase = get_supabase()
-        supabase.auth.sign_out()
+        client = get_auth_client()
+        client.auth.sign_out()
     except Exception:
         pass
 
     st.session_state.pop("user", None)
+    st.session_state.pop("supabase_access_token", None)
+    st.session_state.pop("supabase_refresh_token", None)
 
     st.rerun()
 
 
 # =====================================================
-# 8. INITIALIZE ADMIN
+# 8. ADMIN INITIALIZATION
 # =====================================================
 
 def create_admin_from_secrets():
-
     """
-    Tạo tài khoản Admin đầu tiên từ Streamlit Secrets.
+    Không tự tạo Admin bằng publishable key.
 
-    Secrets cần có:
-    [admin]
-    username = "admin"
-    password = "YourStrongPassword123"
+    Hãy đăng ký tài khoản bình thường trước, sau đó
+    cấp quyền admin bằng SQL Editor trong Supabase.
     """
 
-    try:
-
-        if "admin" not in st.secrets:
-            return False
-
-        admin_config = st.secrets["admin"]
-
-        username = str(admin_config["username"]).strip().lower()
-        password = str(admin_config["password"])
-
-        valid, message = validate_username(username)
-
-        if not valid:
-            return False
-
-        valid, message = validate_password(password)
-
-        if not valid:
-            return False
-
-        supabase = get_supabase()
-
-        email = f"{username}@finsave.local"
-
-        # Kiểm tra tài khoản Admin đã tồn tại chưa
-        existing = (
-            supabase.table("profiles")
-            .select("id, username, role")
-            .eq("username", username)
-            .execute()
-        )
-
-        if existing.data:
-
-            admin_id = existing.data[0]["id"]
-
-            # Chỉ nâng quyền tài khoản được khai báo trong Secrets
-            supabase.table("profiles").update({
-                "role": "admin"
-            }).eq("id", admin_id).execute()
-
-            return True
-
-        # Tạo tài khoản Supabase Auth
-        result = supabase.auth.sign_up({
-            "email": email,
-            "password": password
-        })
-
-        if not result.user:
-            return False
-
-        admin_id = str(result.user.id)
-
-        # Ghi hồ sơ Admin vào bảng profiles
-        supabase.table("profiles").insert({
-            "id": admin_id,
-            "username": username,
-            "role": "admin"
-        }).execute()
-
-        return True
-
-    except Exception as e:
-
-        print("Admin initialization error:", str(e))
-
-        return False
+    return True
 
 
 # =====================================================
-# 9. LOGIN / REGISTER INTERFACE
+# 9. AUTHENTICATION PAGE
 # =====================================================
 
 def show_auth_page():
 
-    st.title("FinSave - Đăng nhập")
+    st.title("FinSave - Tài khoản")
 
-    tab_login, tab_register = st.tabs([
+    login_tab, register_tab = st.tabs([
         "Đăng nhập",
         "Đăng ký"
     ])
 
-    with tab_login:
+    # -------------------------------------------------
+    # LOGIN
+    # -------------------------------------------------
 
-        st.subheader("Đăng nhập tài khoản")
+    with login_tab:
 
-        username = st.text_input(
-            "Tên đăng nhập",
-            key="login_username"
-        )
+        st.subheader("Đăng nhập FinSave")
 
-        password = st.text_input(
-            "Mật khẩu",
-            type="password",
-            key="login_password"
-        )
+        with st.form("login_form"):
 
-        if st.button(
-            "Đăng nhập",
-            use_container_width=True
-        ):
+            username = st.text_input(
+                "Tên đăng nhập",
+                placeholder="Nhập username"
+            )
 
-            if not username or not password:
+            password = st.text_input(
+                "Mật khẩu",
+                type="password"
+            )
 
-                st.error("Vui lòng nhập đầy đủ thông tin.")
+            submitted = st.form_submit_button(
+                "Đăng nhập",
+                use_container_width=True
+            )
 
-            else:
+            if submitted:
 
-                user = authenticate_user(
+                success, message = authenticate_user(
                     username,
                     password
                 )
 
-                if user:
-
-                    st.session_state["user"] = user
-
-                    st.success("Đăng nhập thành công!")
-
+                if success:
+                    st.success(message)
                     st.rerun()
-
                 else:
+                    st.error(message)
 
-                    st.error(
-                        "Tên đăng nhập hoặc mật khẩu không chính xác."
-                    )
+    # -------------------------------------------------
+    # REGISTER
+    # -------------------------------------------------
 
-    with tab_register:
+    with register_tab:
 
         st.subheader("Tạo tài khoản mới")
 
-        new_username = st.text_input(
-            "Tên đăng nhập",
-            key="register_username"
-        )
+        with st.form("register_form"):
 
-        new_password = st.text_input(
-            "Mật khẩu",
-            type="password",
-            key="register_password"
-        )
+            new_username = st.text_input(
+                "Tên đăng nhập",
+                placeholder="Ví dụ: finsave_user"
+            )
 
-        confirm_password = st.text_input(
-            "Xác nhận mật khẩu",
-            type="password",
-            key="register_confirm"
-        )
+            new_password = st.text_input(
+                "Mật khẩu",
+                type="password"
+            )
 
-        if st.button(
-            "Đăng ký",
-            use_container_width=True
-        ):
+            confirm_password = st.text_input(
+                "Xác nhận mật khẩu",
+                type="password"
+            )
 
-            if new_password != confirm_password:
+            submitted = st.form_submit_button(
+                "Đăng ký",
+                use_container_width=True
+            )
 
-                st.error("Mật khẩu xác nhận không trùng khớp.")
+            if submitted:
 
-            else:
-
-                success, message = create_user(
-                    new_username,
-                    new_password
-                )
-
-                if success:
-
-                    st.success(message)
+                if new_password != confirm_password:
+                    st.error("Mật khẩu xác nhận không khớp.")
 
                 else:
 
-                    st.error(message)
+                    success, message = create_user(
+                        new_username,
+                        new_password
+                    )
+
+                    if success:
+                        st.success(message)
+                    else:
+                        st.error(message)
