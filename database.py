@@ -1,9 +1,7 @@
 
-import os
-from datetime import datetime, date
-
 import streamlit as st
 from supabase import create_client
+from datetime import datetime, timezone
 
 
 # =====================================================
@@ -13,34 +11,19 @@ from supabase import create_client
 @st.cache_resource
 def get_supabase_client():
     """
-    Create and cache a Supabase client.
-    Read credentials from Streamlit Secrets or environment.
+    Kết nối Supabase bằng URL và Publishable Key.
     """
 
     try:
-        supabase_url = st.secrets.get(
-            "SUPABASE_URL",
-            os.getenv("SUPABASE_URL", "")
-        )
+        url = st.secrets.get("SUPABASE_URL")
+        key = st.secrets.get("SUPABASE_PUBLISHABLE_KEY")
 
-        supabase_key = st.secrets.get(
-            "SUPABASE_PUBLISHABLE_KEY",
-            os.getenv("SUPABASE_PUBLISHABLE_KEY", "")
-        )
-
-        # Support older anon-key configuration
-        if not supabase_key:
-            supabase_key = st.secrets.get(
-                "SUPABASE_KEY",
-                os.getenv("SUPABASE_KEY", "")
-            )
-
-        if not supabase_url or not supabase_key:
+        if not url or not key:
             raise ValueError(
                 "Thiếu SUPABASE_URL hoặc SUPABASE_PUBLISHABLE_KEY."
             )
 
-        return create_client(supabase_url, supabase_key)
+        return create_client(url, key)
 
     except Exception as e:
         raise RuntimeError(
@@ -48,104 +31,92 @@ def get_supabase_client():
         )
 
 
+# Tên tương thích với auth.py
+def get_supabase():
+    return get_supabase_client()
+
+
+# =====================================================
+# 2. INITIALIZE DATABASE
+# =====================================================
+
 def init_db():
     """
-    Supabase tables are created in SQL Editor.
-    This function checks whether the connection is available.
+    Supabase sử dụng PostgreSQL.
+    Các bảng được tạo trong Supabase SQL Editor,
+    không tạo bảng bằng Python như SQLite.
     """
-    return get_supabase_client()
 
-
-# =====================================================
-# 2. HELPER FUNCTIONS
-# =====================================================
-
-def _client():
-    return get_supabase_client()
-
-
-def _to_float(value):
     try:
-        return float(value or 0)
-    except (ValueError, TypeError):
-        return 0.0
+        return get_supabase_client()
 
-
-def _check_user_id(user_id):
-    if not user_id:
-        raise ValueError(
-            "Không xác định được tài khoản người dùng."
+    except Exception as e:
+        raise RuntimeError(
+            f"Lỗi khởi tạo Supabase: {e}"
         )
 
 
 # =====================================================
-# 3. DASHBOARD SUMMARY
+# 3. USER FUNCTIONS
 # =====================================================
 
-def get_dashboard_summary(user_id=None):
-    """
-    Get calculation statistics.
-    Pass user_id to retrieve only that user's data.
-    """
+def get_user_profile(user_id):
 
-    query = _client().table("calculations").select("*")
+    supabase = get_supabase_client()
 
-    if user_id:
-        query = query.eq("user_id", str(user_id))
+    try:
+        result = (
+            supabase.table("profiles")
+            .select("*")
+            .eq("id", str(user_id))
+            .maybe_single()
+            .execute()
+        )
 
-    records = query.execute().data or []
+        return result.data
 
-    total_calculations = len(records)
-
-    total_principal = sum(
-        _to_float(row.get("principal"))
-        for row in records
-    )
-
-    total_interest = sum(
-        _to_float(row.get("interest"))
-        for row in records
-    )
-
-    total_future_value = sum(
-        _to_float(row.get("future_value"))
-        for row in records
-    )
-
-    return {
-        "total_calculations": total_calculations,
-        "total_principal": total_principal,
-        "total_interest": total_interest,
-        "total_future_value": total_future_value
-    }
+    except Exception:
+        return None
 
 
-# =====================================================
-# 4. RECENT CALCULATIONS
-# =====================================================
+def get_all_users():
 
-def get_recent_calculations(limit=5, user_id=None):
-    query = (
-        _client()
-        .table("calculations")
-        .select("*")
-    )
+    supabase = get_supabase_client()
 
-    if user_id:
-        query = query.eq("user_id", str(user_id))
+    try:
+        result = (
+            supabase.table("profiles")
+            .select("*")
+            .order("created_at", desc=True)
+            .execute()
+        )
 
-    response = (
-        query
-        .order("created_at", desc=True)
-        .limit(int(limit))
-        .execute()
-    )
+        return result.data or []
 
-    return response.data or []
+    except Exception:
+        return []
+
+
+def update_user_role(user_id, role):
+
+    if role not in ["admin", "user"]:
+        return False
+
+    supabase = get_supabase_client()
+
+    try:
+        supabase.table("profiles").update({
+            "role": role
+        }).eq("id", str(user_id)).execute()
+
+        return True
+
+    except Exception:
+        return False
 
 
 # =====================================================
-# 5. SAVE CALCULATION
+# 4. CALCULATION FUNCTIONS
 # =====================================================
 
 def save_calculation(
@@ -157,25 +128,172 @@ def save_calculation(
     interest,
     future_value
 ):
-    _check_user_id(user_id)
 
-    data = {
-        "user_id": str(user_id),
-        "calculation_type": str(calculation_type),
-        "principal": _to_float(principal),
-        "interest_rate": _to_float(interest_rate),
-        "duration": _to_float(duration),
-        "interest": _to_float(interest),
-        "future_value": _to_float(future_value),
-        "created_at": datetime.now().astimezone().isoformat()
-    }
+    supabase = get_supabase_client()
 
-    return (
-        _client()
-        .table("calculations")
-        .insert(data)
-        .execute()
-    )
+    try:
+
+        data = {
+            "user_id": str(user_id) if user_id else None,
+            "calculation_type": str(calculation_type),
+            "principal": float(principal),
+            "interest_rate": float(interest_rate),
+            "duration": float(duration),
+            "interest": float(interest),
+            "future_value": float(future_value),
+            "created_at": datetime.now(timezone.utc).isoformat()
+        }
+
+        result = (
+            supabase.table("calculations")
+            .insert(data)
+            .execute()
+        )
+
+        return bool(result.data)
+
+    except Exception as e:
+        st.error(f"Không thể lưu kết quả: {e}")
+        return False
+
+
+def get_user_calculations(user_id, limit=None):
+
+    supabase = get_supabase_client()
+
+    try:
+
+        query = (
+            supabase.table("calculations")
+            .select("*")
+            .eq("user_id", str(user_id))
+            .order("created_at", desc=True)
+        )
+
+        if limit:
+            query = query.limit(int(limit))
+
+        result = query.execute()
+
+        return result.data or []
+
+    except Exception:
+        return []
+
+
+def get_recent_calculations(limit=5, user_id=None):
+
+    supabase = get_supabase_client()
+
+    try:
+
+        query = (
+            supabase.table("calculations")
+            .select("*")
+            .order("created_at", desc=True)
+        )
+
+        if user_id is not None:
+            query = query.eq("user_id", str(user_id))
+
+        result = query.limit(int(limit)).execute()
+
+        return result.data or []
+
+    except Exception:
+        return []
+
+
+def delete_calculation(calculation_id, user_id=None):
+
+    supabase = get_supabase_client()
+
+    try:
+
+        query = (
+            supabase.table("calculations")
+            .delete()
+            .eq("id", calculation_id)
+        )
+
+        if user_id is not None:
+            query = query.eq("user_id", str(user_id))
+
+        query.execute()
+
+        return True
+
+    except Exception:
+        return False
+
+
+def delete_all_calculations(user_id):
+
+    supabase = get_supabase_client()
+
+    try:
+
+        supabase.table("calculations").delete().eq(
+            "user_id", str(user_id)
+        ).execute()
+
+        return True
+
+    except Exception:
+        return False
+
+
+# =====================================================
+# 5. DASHBOARD STATISTICS
+# =====================================================
+
+def get_dashboard_summary(user_id=None):
+
+    supabase = get_supabase_client()
+
+    try:
+
+        query = supabase.table("calculations").select("*")
+
+        if user_id is not None:
+            query = query.eq("user_id", str(user_id))
+
+        result = query.execute()
+
+        records = result.data or []
+
+        total_calculations = len(records)
+
+        total_principal = sum(
+            float(x.get("principal") or 0)
+            for x in records
+        )
+
+        total_interest = sum(
+            float(x.get("interest") or 0)
+            for x in records
+        )
+
+        total_future_value = sum(
+            float(x.get("future_value") or 0)
+            for x in records
+        )
+
+        return {
+            "total_calculations": total_calculations,
+            "total_principal": total_principal,
+            "total_interest": total_interest,
+            "total_future_value": total_future_value
+        }
+
+    except Exception as e:
+
+        return {
+            "total_calculations": 0,
+            "total_principal": 0,
+            "total_interest": 0,
+            "total_future_value": 0
+        }
 
 
 # =====================================================
@@ -186,44 +304,56 @@ def add_savings_goal(
     user_id,
     goal_name,
     target_amount,
-    current_amount=0,
-    deadline=None
+    current_amount,
+    deadline
 ):
-    _check_user_id(user_id)
 
-    data = {
-        "user_id": str(user_id),
-        "goal_name": str(goal_name),
-        "target_amount": _to_float(target_amount),
-        "current_amount": _to_float(current_amount),
-        "deadline": (
-            deadline.isoformat()
-            if isinstance(deadline, date)
-            else deadline
+    supabase = get_supabase_client()
+
+    try:
+
+        data = {
+            "user_id": str(user_id),
+            "goal_name": str(goal_name),
+            "target_amount": float(target_amount),
+            "current_amount": float(current_amount),
+            "deadline": str(deadline)
+        }
+
+        result = (
+            supabase.table("savings_goals")
+            .insert(data)
+            .execute()
         )
-    }
 
-    return (
-        _client()
-        .table("savings_goals")
-        .insert(data)
-        .execute()
-    )
+        return bool(result.data)
+
+    except Exception as e:
+        st.error(f"Không thể tạo mục tiêu: {e}")
+        return False
 
 
 def get_savings_goals(user_id=None):
-    _check_user_id(user_id)
 
-    response = (
-        _client()
-        .table("savings_goals")
-        .select("*")
-        .eq("user_id", str(user_id))
-        .order("created_at", desc=True)
-        .execute()
-    )
+    supabase = get_supabase_client()
 
-    return response.data or []
+    try:
+
+        query = (
+            supabase.table("savings_goals")
+            .select("*")
+            .order("created_at", desc=True)
+        )
+
+        if user_id is not None:
+            query = query.eq("user_id", str(user_id))
+
+        result = query.execute()
+
+        return result.data or []
+
+    except Exception:
+        return []
 
 
 def update_savings_goal(
@@ -231,35 +361,47 @@ def update_savings_goal(
     current_amount,
     user_id
 ):
-    _check_user_id(user_id)
 
-    return (
-        _client()
-        .table("savings_goals")
-        .update({
-            "current_amount": _to_float(current_amount)
-        })
-        .eq("id", int(goal_id))
-        .eq("user_id", str(user_id))
-        .execute()
-    )
+    supabase = get_supabase_client()
+
+    try:
+
+        supabase.table("savings_goals").update({
+            "current_amount": float(current_amount)
+        }).eq(
+            "id", goal_id
+        ).eq(
+            "user_id", str(user_id)
+        ).execute()
+
+        return True
+
+    except Exception as e:
+        st.error(f"Không thể cập nhật mục tiêu: {e}")
+        return False
 
 
 def delete_savings_goal(goal_id, user_id):
-    _check_user_id(user_id)
 
-    return (
-        _client()
-        .table("savings_goals")
-        .delete()
-        .eq("id", int(goal_id))
-        .eq("user_id", str(user_id))
-        .execute()
-    )
+    supabase = get_supabase_client()
+
+    try:
+
+        supabase.table("savings_goals").delete().eq(
+            "id", goal_id
+        ).eq(
+            "user_id", str(user_id)
+        ).execute()
+
+        return True
+
+    except Exception as e:
+        st.error(f"Không thể xóa mục tiêu: {e}")
+        return False
 
 
 # =====================================================
-# 7. INTEREST RATES
+# 7. INTEREST RATE FUNCTIONS
 # =====================================================
 
 def add_interest_rate(
@@ -268,120 +410,204 @@ def add_interest_rate(
     interest_rate,
     note=""
 ):
-    data = {
-        "bank_name": str(bank_name).strip(),
-        "term_months": int(term_months),
-        "interest_rate": _to_float(interest_rate),
-        "note": str(note),
-        "updated_at": datetime.now().astimezone().isoformat()
-    }
 
-    return (
-        _client()
-        .table("interest_rates")
-        .upsert(
-            data,
-            on_conflict="bank_name,term_months"
+    supabase = get_supabase_client()
+
+    try:
+
+        data = {
+            "bank_name": str(bank_name),
+            "term_months": int(term_months),
+            "interest_rate": float(interest_rate),
+            "note": str(note),
+            "updated_at": datetime.now(timezone.utc).isoformat()
+        }
+
+        result = (
+            supabase.table("interest_rates")
+            .upsert(
+                data,
+                on_conflict="bank_name,term_months"
+            )
+            .execute()
         )
-        .execute()
-    )
+
+        return bool(result.data)
+
+    except Exception as e:
+        st.error(f"Không thể cập nhật lãi suất: {e}")
+        return False
 
 
 def get_interest_rates():
-    response = (
-        _client()
-        .table("interest_rates")
-        .select("*")
-        .order("bank_name")
-        .execute()
-    )
 
-    return response.data or []
+    supabase = get_supabase_client()
+
+    try:
+
+        result = (
+            supabase.table("interest_rates")
+            .select("*")
+            .order("bank_name")
+            .execute()
+        )
+
+        return result.data or []
+
+    except Exception:
+        return []
 
 
 def delete_interest_rate(rate_id):
-    return (
-        _client()
-        .table("interest_rates")
-        .delete()
-        .eq("id", int(rate_id))
-        .execute()
-    )
+
+    supabase = get_supabase_client()
+
+    try:
+
+        supabase.table("interest_rates").delete().eq(
+            "id", rate_id
+        ).execute()
+
+        return True
+
+    except Exception:
+        return False
 
 
 # =====================================================
-# 8. DELETE CALCULATION
+# 8. SETTINGS
 # =====================================================
 
-def delete_calculation(calculation_id, user_id):
-    _check_user_id(user_id)
+def set_setting(setting_key, setting_value):
 
-    return (
-        _client()
-        .table("calculations")
-        .delete()
-        .eq("id", int(calculation_id))
-        .eq("user_id", str(user_id))
-        .execute()
-    )
+    supabase = get_supabase_client()
+
+    try:
+
+        supabase.table("settings").upsert({
+            "setting_key": str(setting_key),
+            "setting_value": str(setting_value)
+        }, on_conflict="setting_key").execute()
+
+        return True
+
+    except Exception:
+        return False
+
+
+def get_setting(setting_key, default=None):
+
+    supabase = get_supabase_client()
+
+    try:
+
+        result = (
+            supabase.table("settings")
+            .select("setting_value")
+            .eq("setting_key", str(setting_key))
+            .maybe_single()
+            .execute()
+        )
+
+        if result.data:
+            return result.data.get("setting_value")
+
+        return default
+
+    except Exception:
+        return default
 
 
 # =====================================================
-# 9. DATABASE STATISTICS
+# 9. ADMIN STATISTICS
 # =====================================================
 
 def get_database_statistics():
-    client = _client()
+
+    supabase = get_supabase_client()
 
     tables = [
         "profiles",
         "calculations",
         "savings_goals",
-        "interest_rates"
+        "interest_rates",
+        "settings"
     ]
 
     statistics = {}
 
-    for table_name in tables:
-        response = (
-            client
-            .table(table_name)
-            .select("id")
-            .execute()
-        )
+    for table in tables:
 
-        statistics[table_name] = len(response.data or [])
+        try:
+
+            result = (
+                supabase.table(table)
+                .select("*", count="exact")
+                .limit(0)
+                .execute()
+            )
+
+            statistics[table] = result.count or 0
+
+        except Exception:
+
+            statistics[table] = 0
 
     return statistics
 
 
-# =====================================================
-# SUPABASE CONNECTION
-# =====================================================
+def get_calculation_statistics():
 
-import streamlit as st
-from supabase import create_client
-
-
-@st.cache_resource
-def get_supabase():
+    supabase = get_supabase_client()
 
     try:
-        supabase_url = st.secrets["SUPABASE_URL"]
-        supabase_key = st.secrets["SUPABASE_KEY"]
 
-        if not supabase_url or not supabase_key:
-            raise ValueError("Thiếu thông tin Supabase.")
-
-        client = create_client(
-            supabase_url,
-            supabase_key
+        result = (
+            supabase.table("calculations")
+            .select("*")
+            .execute()
         )
 
-        return client
+        records = result.data or []
+
+        statistics = {}
+
+        for item in records:
+
+            calculation_type = item.get(
+                "calculation_type",
+                "other"
+            )
+
+            statistics[calculation_type] = (
+                statistics.get(calculation_type, 0) + 1
+            )
+
+        return statistics
+
+    except Exception:
+        return {}
+
+
+# =====================================================
+# 10. HEALTH CHECK
+# =====================================================
+
+def test_supabase_connection():
+
+    try:
+
+        supabase = get_supabase_client()
+
+        result = (
+            supabase.table("profiles")
+            .select("id")
+            .limit(1)
+            .execute()
+        )
+
+        return True, "Kết nối Supabase thành công."
 
     except Exception as e:
-        raise RuntimeError(
-            f"Không thể kết nối Supabase: {e}"
-        )
 
+        return False, str(e)
