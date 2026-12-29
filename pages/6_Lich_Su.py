@@ -3,7 +3,7 @@ import streamlit as st
 import pandas as pd
 import plotly.express as px
 
-from database import get_connection, delete_calculation
+from database import get_calculations, delete_calculation
 from auth import is_logged_in, get_current_user, require_login
 
 
@@ -28,6 +28,11 @@ if not is_logged_in():
     st.stop()
 
 user = get_current_user()
+
+if not user or not user.get("id"):
+    st.error("Không thể xác định tài khoản hiện tại.")
+    st.stop()
+
 user_id = user["id"]
 
 
@@ -36,6 +41,7 @@ user_id = user["id"]
 # ==========================================
 
 st.title("📜 Lịch Sử Tính Toán")
+
 st.markdown(
     "Theo dõi, tìm kiếm và quản lý các phép tính "
     "tài chính đã được lưu trong FinSave."
@@ -45,54 +51,127 @@ st.divider()
 
 
 # ==========================================
-# 4. LOAD CALCULATION HISTORY
+# 4. LOAD CALCULATION HISTORY FROM JSON
 # ==========================================
 
-def load_history(user_id):
+@st.cache_data(ttl=2)
+def load_history():
 
-    conn = get_connection()
+    records = get_calculations()
 
-    query = """
-        SELECT
-            id,
-            calculation_type,
-            principal,
-            interest_rate,
-            duration,
-            interest,
-            future_value,
-            created_at
-        FROM calculations
-        WHERE user_id = ?
-        ORDER BY created_at DESC
-    """
+    if records is None:
+        return pd.DataFrame()
 
-    df = pd.read_sql_query(
-        query,
-        conn,
-        params=(user_id,)
-    )
-
-    conn.close()
+    if isinstance(records, pd.DataFrame):
+        df = records.copy()
+    else:
+        df = pd.DataFrame(records)
 
     return df
 
 
-history_df = load_history(user_id)
+def refresh_history():
+    load_history.clear()
+
+
+try:
+
+    history_df = load_history()
+
+except Exception as e:
+
+    st.error(f"Không thể tải lịch sử tính toán: {e}")
+    st.stop()
 
 
 # ==========================================
-# 5. EMPTY HISTORY CHECK
+# 5. VALIDATE DATA
 # ==========================================
+
+required_columns = [
+    "id",
+    "user_id",
+    "calculation_type",
+    "principal",
+    "interest_rate",
+    "duration",
+    "interest",
+    "future_value",
+    "created_at"
+]
 
 if history_df.empty:
 
     st.info(
         "Bạn chưa có lịch sử tính toán. "
-        "Hãy thực hiện một phép tính và lưu kết quả để xem tại đây."
+        "Hãy thực hiện một phép tính và lưu kết quả "
+        "để xem tại đây."
     )
 
     st.stop()
+
+
+missing_columns = [
+    column for column in required_columns
+    if column not in history_df.columns
+]
+
+if missing_columns:
+
+    st.error(
+        "Dữ liệu JSON thiếu các trường: "
+        + ", ".join(missing_columns)
+    )
+
+    st.stop()
+
+
+# Chỉ hiển thị dữ liệu của tài khoản hiện tại
+
+history_df = history_df[
+    history_df["user_id"].astype(str) == str(user_id)
+].copy()
+
+
+if history_df.empty:
+
+    st.info(
+        "Bạn chưa có lịch sử tính toán. "
+        "Hãy thực hiện một phép tính và lưu kết quả "
+        "để xem tại đây."
+    )
+
+    st.stop()
+
+
+# Chuyển các trường số về kiểu dữ liệu phù hợp
+
+numeric_columns = [
+    "principal",
+    "interest_rate",
+    "duration",
+    "interest",
+    "future_value"
+]
+
+for column in numeric_columns:
+
+    history_df[column] = pd.to_numeric(
+        history_df[column],
+        errors="coerce"
+    ).fillna(0)
+
+
+history_df["created_at"] = pd.to_datetime(
+    history_df["created_at"],
+    errors="coerce"
+)
+
+history_df["calculation_type"] = (
+    history_df["calculation_type"]
+    .fillna("Không xác định")
+    .astype(str)
+)
 
 
 # ==========================================
@@ -147,14 +226,11 @@ st.subheader("2. Tìm kiếm và lọc dữ liệu")
 
 col1, col2 = st.columns(2)
 
-with col1:
+calculation_types = sorted(
+    history_df["calculation_type"].unique().tolist()
+)
 
-    calculation_types = sorted(
-        history_df["calculation_type"]
-        .dropna()
-        .unique()
-        .tolist()
-    )
+with col1:
 
     selected_types = st.multiselect(
         "Loại tính toán",
@@ -183,13 +259,12 @@ else:
     filtered_df = filtered_df.iloc[0:0]
 
 
-if search_text:
+if search_text.strip():
 
     search = search_text.strip().lower()
 
     text_mask = (
         filtered_df["calculation_type"]
-        .astype(str)
         .str.lower()
         .str.contains(search, na=False)
     )
@@ -199,13 +274,7 @@ if search_text:
         index=filtered_df.index
     )
 
-    for column in [
-        "principal",
-        "interest_rate",
-        "duration",
-        "interest",
-        "future_value"
-    ]:
+    for column in numeric_columns:
 
         numeric_mask |= (
             filtered_df[column]
@@ -224,55 +293,54 @@ if search_text:
 
 st.subheader("3. Lọc theo thời gian")
 
-if not filtered_df.empty:
+valid_dates = filtered_df["created_at"].dropna()
 
-    filtered_df["created_at"] = pd.to_datetime(
-        filtered_df["created_at"],
-        errors="coerce"
-    )
+if not valid_dates.empty:
 
-    valid_dates = filtered_df["created_at"].dropna()
+    min_date = valid_dates.min().date()
+    max_date = valid_dates.max().date()
 
-    if not valid_dates.empty:
+    col1, col2 = st.columns(2)
 
-        min_date = valid_dates.min().date()
-        max_date = valid_dates.max().date()
+    with col1:
 
-        col1, col2 = st.columns(2)
+        start_date = st.date_input(
+            "Từ ngày",
+            value=min_date,
+            min_value=min_date,
+            max_value=max_date
+        )
 
-        with col1:
+    with col2:
 
-            start_date = st.date_input(
-                "Từ ngày",
-                value=min_date,
-                min_value=min_date,
-                max_value=max_date
-            )
+        end_date = st.date_input(
+            "Đến ngày",
+            value=max_date,
+            min_value=min_date,
+            max_value=max_date
+        )
 
-        with col2:
+    if start_date > end_date:
 
-            end_date = st.date_input(
-                "Đến ngày",
-                value=max_date,
-                min_value=min_date,
-                max_value=max_date
-            )
+        st.error(
+            "Ngày bắt đầu không được sau ngày kết thúc."
+        )
 
-        if start_date > end_date:
+        filtered_df = filtered_df.iloc[0:0]
 
-            st.error("Ngày bắt đầu không được sau ngày kết thúc.")
+    else:
 
-            filtered_df = filtered_df.iloc[0:0]
+        date_mask = (
+            filtered_df["created_at"].dt.date >= start_date
+        ) & (
+            filtered_df["created_at"].dt.date <= end_date
+        )
 
-        else:
+        filtered_df = filtered_df[date_mask]
 
-            date_mask = (
-                filtered_df["created_at"].dt.date >= start_date
-            ) & (
-                filtered_df["created_at"].dt.date <= end_date
-            )
+else:
 
-            filtered_df = filtered_df[date_mask]
+    st.info("Không có dữ liệu ngày hợp lệ để lọc.")
 
 
 # ==========================================
@@ -344,16 +412,9 @@ if not filtered_df.empty:
 
     st.subheader("5. Biểu đồ lịch sử")
 
-    chart_df = filtered_df.copy()
-
-    chart_df["created_at"] = pd.to_datetime(
-        chart_df["created_at"],
-        errors="coerce"
-    )
-
-    chart_df = chart_df.dropna(
+    chart_df = filtered_df.dropna(
         subset=["created_at"]
-    )
+    ).copy()
 
     if not chart_df.empty:
 
@@ -392,7 +453,7 @@ st.divider()
 
 st.subheader("6. Chi tiết phép tính")
 
-available_ids = filtered_df["id"].astype(int).tolist()
+available_ids = filtered_df["id"].tolist()
 
 if available_ids:
 
@@ -402,7 +463,7 @@ if available_ids:
     )
 
     selected_record = history_df[
-        history_df["id"] == selected_id
+        history_df["id"].astype(str) == str(selected_id)
     ].iloc[0]
 
     col1, col2, col3 = st.columns(3)
@@ -442,6 +503,10 @@ if available_ids:
         f"{selected_record['created_at']}"
     )
 
+else:
+
+    st.info("Không có bản ghi để hiển thị chi tiết.")
+
 
 # ==========================================
 # 12. EXPORT TO EXCEL
@@ -468,8 +533,6 @@ if not filtered_df.empty:
         }
     )
 
-    excel_data = None
-
     try:
 
         from io import BytesIO
@@ -489,12 +552,6 @@ if not filtered_df.empty:
 
         excel_data = output.getvalue()
 
-    except Exception as e:
-
-        st.error(f"Không thể tạo file Excel: {e}")
-
-    if excel_data:
-
         st.download_button(
             label="📥 Tải lịch sử dưới dạng Excel",
             data=excel_data,
@@ -504,6 +561,12 @@ if not filtered_df.empty:
                 "spreadsheetml.sheet"
             ),
             use_container_width=True
+        )
+
+    except Exception as e:
+
+        st.error(
+            f"Không thể tạo file Excel: {e}"
         )
 
 
@@ -536,18 +599,27 @@ with st.expander("🗑️ Xóa một phép tính"):
 
             try:
 
-                delete_calculation(
+                result = delete_calculation(
                     delete_id,
                     user_id=user_id
                 )
 
-                st.success("Đã xóa bản ghi thành công.")
-
-                st.rerun()
+                if result is False:
+                    st.error("Không tìm thấy bản ghi hoặc không thể xóa.")
+                else:
+                    refresh_history()
+                    st.success("Đã xóa bản ghi thành công.")
+                    st.rerun()
 
             except Exception as e:
 
-                st.error(f"Không thể xóa bản ghi: {e}")
+                st.error(
+                    f"Không thể xóa bản ghi: {e}"
+                )
+
+    else:
+
+        st.info("Không có bản ghi để xóa.")
 
 
 with st.expander("⚠️ Xóa toàn bộ lịch sử"):
@@ -557,43 +629,10 @@ with st.expander("⚠️ Xóa toàn bộ lịch sử"):
         "của tài khoản hiện tại và không thể hoàn tác."
     )
 
-    confirm_all = st.checkbox(
-        "Tôi xác nhận muốn xóa toàn bộ lịch sử.",
-        key="confirm_delete_all"
+    st.info(
+        "Chức năng này cần hàm xóa toàn bộ lịch sử "
+        "được triển khai trong database.py."
     )
-
-    if st.button(
-        "Xóa toàn bộ lịch sử",
-        disabled=not confirm_all,
-        type="primary"
-    ):
-
-        try:
-
-            conn = get_connection()
-
-            cursor = conn.cursor()
-
-            cursor.execute(
-                """
-                DELETE FROM calculations
-                WHERE user_id = ?
-                """,
-                (user_id,)
-            )
-
-            conn.commit()
-            conn.close()
-
-            st.success("Đã xóa toàn bộ lịch sử.")
-
-            st.rerun()
-
-        except Exception as e:
-
-            st.error(
-                f"Không thể xóa lịch sử: {e}"
-            )
 
 
 # ==========================================
