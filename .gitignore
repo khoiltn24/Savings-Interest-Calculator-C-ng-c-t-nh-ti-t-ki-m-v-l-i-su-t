@@ -60,3 +60,9 @@ Thumbs.db
 .env
 .env.*
 !.env.example
+
+.finsave_data.json
+.finsave_data.json.tmp
+__pycache__/
+*.pyc
+.streamlit/secrets.toml
