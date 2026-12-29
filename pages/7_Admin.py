@@ -1,16 +1,22 @@
 
-
 import streamlit as st
 import pandas as pd
 import plotly.express as px
 
-from datetime import datetime
-from database import get_connection
+from database import (
+    get_all_users,
+    get_calculations,
+    get_savings_goals,
+    get_interest_rates,
+    update_user_role,
+    add_interest_rate,
+    delete_interest_rate,
+    get_database_counts
+)
 
 from auth import (
     is_logged_in,
     get_current_user,
-    is_admin,
     create_admin_from_secrets
 )
 
@@ -30,14 +36,23 @@ st.set_page_config(
 # 2. INITIALIZE ADMIN ACCOUNT
 # ==========================================
 
-# Phải chạy trước khi kiểm tra quyền Admin
-admin_initialized = create_admin_from_secrets()
+try:
+
+    admin_initialized = create_admin_from_secrets()
+
+except Exception as e:
+
+    st.error(f"Không thể khởi tạo Admin: {e}")
+    st.stop()
+
 
 if not admin_initialized:
+
     st.error(
         "Không thể khởi tạo Admin. "
         "Hãy kiểm tra cấu hình Secrets trên Streamlit Cloud."
     )
+
     st.stop()
 
 
@@ -77,206 +92,190 @@ st.success(
 
 
 # ==========================================
-# 5. DATABASE FUNCTIONS
+# 5. HELPER FUNCTIONS
 # ==========================================
 
-# Giữ nguyên toàn bộ code từ mục
-# DATABASE FUNCTIONS trở xuống của file cũ.
+def to_dataframe(records):
+
+    if records is None:
+        return pd.DataFrame()
+
+    if isinstance(records, pd.DataFrame):
+        return records.copy()
+
+    return pd.DataFrame(records)
 
 
+def format_number(value):
 
-# ==========================================
-# 3. DATABASE FUNCTIONS
-# ==========================================
-
-def get_admin_statistics():
-
-    conn = get_connection()
-
-    users = pd.read_sql_query(
-        "SELECT id, username, role, created_at FROM users",
-        conn
-    )
-
-    calculations = pd.read_sql_query(
-        """
-        SELECT
-            id,
-            user_id,
-            calculation_type,
-            principal,
-            interest_rate,
-            duration,
-            interest,
-            future_value,
-            created_at
-        FROM calculations
-        """,
-        conn
-    )
-
-    goals = pd.read_sql_query(
-        """
-        SELECT
-            id,
-            user_id,
-            goal_name,
-            target_amount,
-            current_amount,
-            deadline
-        FROM savings_goals
-        """,
-        conn
-    )
-
-    rates = pd.read_sql_query(
-        """
-        SELECT
-            id,
-            bank_name,
-            term_months,
-            interest_rate,
-            note,
-            updated_at
-        FROM interest_rates
-        ORDER BY bank_name, term_months
-        """,
-        conn
-    )
-
-    conn.close()
-
-    return users, calculations, goals, rates
+    try:
+        return f"{float(value or 0):,.0f}"
+    except (TypeError, ValueError):
+        return "0"
 
 
-def get_user_calculation_counts():
+def get_user_calculation_counts(users_df, calculations_df):
 
-    conn = get_connection()
-
-    df = pd.read_sql_query(
-        """
-        SELECT
-            users.username,
-            COUNT(calculations.id) AS total_calculations
-        FROM users
-        LEFT JOIN calculations
-            ON users.id = calculations.user_id
-        GROUP BY users.id, users.username
-        ORDER BY total_calculations DESC
-        """,
-        conn
-    )
-
-    conn.close()
-
-    return df
-
-
-def update_user_role(user_id, new_role):
-
-    if new_role not in ["user", "admin"]:
-        raise ValueError("Vai trò không hợp lệ.")
-
-    conn = get_connection()
-    cursor = conn.cursor()
-
-    cursor.execute(
-        """
-        UPDATE users
-        SET role = ?
-        WHERE id = ?
-        """,
-        (new_role, user_id)
-    )
-
-    conn.commit()
-    conn.close()
-
-
-def save_interest_rate(
-    bank_name,
-    term_months,
-    interest_rate,
-    note
-):
-
-    conn = get_connection()
-    cursor = conn.cursor()
-
-    cursor.execute(
-        """
-        INSERT INTO interest_rates (
-            bank_name,
-            term_months,
-            interest_rate,
-            note,
-            updated_at
-        )
-        VALUES (?, ?, ?, ?, ?)
-
-        ON CONFLICT(bank_name, term_months)
-        DO UPDATE SET
-            interest_rate = excluded.interest_rate,
-            note = excluded.note,
-            updated_at = excluded.updated_at
-        """,
-        (
-            bank_name,
-            term_months,
-            interest_rate,
-            note,
-            datetime.now().isoformat(timespec="seconds")
-        )
-    )
-
-    conn.commit()
-    conn.close()
-
-
-def remove_interest_rate(rate_id):
-
-    conn = get_connection()
-    cursor = conn.cursor()
-
-    cursor.execute(
-        "DELETE FROM interest_rates WHERE id = ?",
-        (rate_id,)
-    )
-
-    conn.commit()
-    conn.close()
-
-
-def get_database_counts():
-
-    conn = get_connection()
-    cursor = conn.cursor()
-
-    tables = [
-        "users",
-        "calculations",
-        "savings_goals",
-        "interest_rates",
-        "settings"
-    ]
-
-    counts = {}
-
-    for table in tables:
-
-        cursor.execute(
-            f"SELECT COUNT(*) FROM {table}"
+    if users_df.empty:
+        return pd.DataFrame(
+            columns=["username", "total_calculations"]
         )
 
-        counts[table] = cursor.fetchone()[0]
+    if calculations_df.empty:
 
-    conn.close()
+        result = users_df[["username"]].copy()
 
-    return counts
+        result["total_calculations"] = 0
+
+        return result.sort_values(
+            "total_calculations",
+            ascending=False
+        )
+
+    counts = (
+        calculations_df.groupby("user_id")
+        .size()
+        .to_dict()
+    )
+
+    result = users_df[["id", "username"]].copy()
+
+    result["total_calculations"] = result["id"].apply(
+        lambda user_id: counts.get(str(user_id),
+        counts.get(user_id, 0))
+    )
+
+    return (
+        result[["username", "total_calculations"]]
+        .sort_values(
+            "total_calculations",
+            ascending=False
+        )
+        .reset_index(drop=True)
+    )
 
 
 # ==========================================
-# 4. HEADER
+# 6. LOAD DATA FROM JSON
+# ==========================================
+
+try:
+
+    users_df = to_dataframe(
+        get_all_users()
+    )
+
+    calculations_df = to_dataframe(
+        get_calculations()
+    )
+
+    goals_df = to_dataframe(
+        get_savings_goals()
+    )
+
+    rates_df = to_dataframe(
+        get_interest_rates()
+    )
+
+    database_counts = get_database_counts()
+
+except Exception as e:
+
+    st.error(
+        f"Không thể tải dữ liệu hệ thống: {e}"
+    )
+
+    st.stop()
+
+
+# ==========================================
+# 7. VALIDATE DATA
+# ==========================================
+
+if not users_df.empty:
+
+    for column in ["id", "username", "role", "created_at"]:
+
+        if column not in users_df.columns:
+            users_df[column] = None
+
+
+if not calculations_df.empty:
+
+    for column in [
+        "id",
+        "user_id",
+        "calculation_type",
+        "principal",
+        "interest_rate",
+        "duration",
+        "interest",
+        "future_value",
+        "created_at"
+    ]:
+
+        if column not in calculations_df.columns:
+            calculations_df[column] = None
+
+
+if not goals_df.empty:
+
+    for column in [
+        "id",
+        "user_id",
+        "goal_name",
+        "target_amount",
+        "current_amount",
+        "deadline"
+    ]:
+
+        if column not in goals_df.columns:
+            goals_df[column] = None
+
+
+if not rates_df.empty:
+
+    for column in [
+        "id",
+        "bank_name",
+        "term_months",
+        "interest_rate",
+        "note",
+        "updated_at"
+    ]:
+
+        if column not in rates_df.columns:
+            rates_df[column] = None
+
+
+# Chuyển đổi kiểu dữ liệu số
+
+for column in [
+    "principal",
+    "interest_rate",
+    "duration",
+    "interest",
+    "future_value"
+]:
+
+    if column in calculations_df.columns:
+
+        calculations_df[column] = pd.to_numeric(
+            calculations_df[column],
+            errors="coerce"
+        ).fillna(0)
+
+
+if not calculations_df.empty:
+
+    calculations_df["created_at"] = pd.to_datetime(
+        calculations_df["created_at"],
+        errors="coerce"
+    )
+
+
+# ==========================================
+# 8. HEADER
 # ==========================================
 
 st.title("🛡️ FinSave Admin Dashboard")
@@ -289,29 +288,15 @@ st.markdown(
     """
 )
 
+st.caption(
+    "Hệ thống hiện sử dụng JSON Local Storage."
+)
+
 st.divider()
 
 
 # ==========================================
-# 5. LOAD DATA
-# ==========================================
-
-try:
-
-    users_df, calculations_df, goals_df, rates_df = (
-        get_admin_statistics()
-    )
-
-    database_counts = get_database_counts()
-
-except Exception as e:
-
-    st.error(f"Không thể tải dữ liệu hệ thống: {e}")
-    st.stop()
-
-
-# ==========================================
-# 6. SYSTEM OVERVIEW
+# 9. SYSTEM OVERVIEW
 # ==========================================
 
 st.subheader("1. Tổng quan hệ thống")
@@ -363,14 +348,14 @@ st.divider()
 
 
 # ==========================================
-# 7. ADMIN TABS
+# 10. ADMIN TABS
 # ==========================================
 
 tab1, tab2, tab3, tab4 = st.tabs([
     "📊 Analytics",
     "👥 Users",
     "🏦 Interest Rates",
-    "🗄️ Database"
+    "🗄️ JSON Storage"
 ])
 
 
@@ -386,18 +371,15 @@ with tab1:
 
         chart_df = calculations_df.copy()
 
-        chart_df["created_at"] = pd.to_datetime(
-            chart_df["created_at"],
-            errors="coerce"
-        )
-
         chart_df = chart_df.dropna(
             subset=["created_at"]
         )
 
         if not chart_df.empty:
 
-            # Calculations by type
+            # ------------------------------
+            # CALCULATIONS BY TYPE
+            # ------------------------------
 
             type_df = (
                 chart_df.groupby("calculation_type")
@@ -422,7 +404,9 @@ with tab1:
                 use_container_width=True
             )
 
-            # Calculations over time
+            # ------------------------------
+            # CALCULATIONS OVER TIME
+            # ------------------------------
 
             daily_df = (
                 chart_df.assign(
@@ -454,7 +438,9 @@ with tab1:
                 use_container_width=True
             )
 
-            # Interest comparison
+            # ------------------------------
+            # INTEREST COMPARISON
+            # ------------------------------
 
             interest_df = (
                 chart_df.groupby("calculation_type")["interest"]
@@ -484,13 +470,22 @@ with tab1:
 
     else:
 
-        st.info("Chưa có dữ liệu tính toán để phân tích.")
+        st.info(
+            "Chưa có dữ liệu tính toán để phân tích."
+        )
 
     st.divider()
 
+    # ------------------------------
+    # USER ACTIVITY
+    # ------------------------------
+
     st.subheader("User Activity")
 
-    activity_df = get_user_calculation_counts()
+    activity_df = get_user_calculation_counts(
+        users_df,
+        calculations_df
+    )
 
     st.dataframe(
         activity_df,
@@ -514,7 +509,28 @@ with tab2:
 
     if not users_df.empty:
 
+        # ------------------------------
+        # USER SEARCH
+        # ------------------------------
+
+        search_user = st.text_input(
+            "Tìm kiếm người dùng",
+            placeholder="Nhập username..."
+        )
+
         display_users = users_df.copy()
+
+        if search_user.strip():
+
+            display_users = display_users[
+                display_users["username"]
+                .astype(str)
+                .str.contains(
+                    search_user.strip(),
+                    case=False,
+                    na=False
+                )
+            ]
 
         st.dataframe(
             display_users,
@@ -522,18 +538,28 @@ with tab2:
             hide_index=True
         )
 
+        st.caption(
+            f"Tổng số tài khoản: {len(users_df)}"
+        )
+
         st.divider()
+
+        # ------------------------------
+        # CHANGE USER ROLE
+        # ------------------------------
 
         st.markdown("### Change User Role")
 
         editable_users = users_df[
-            users_df["id"] != admin["id"]
+            users_df["id"].astype(str)
+            != str(admin["id"])
         ].copy()
 
         if not editable_users.empty:
 
             user_options = {
-                f"{row['username']} (ID: {row['id']})": int(row["id"])
+                f"{row['username']} (ID: {row['id']})":
+                row["id"]
                 for _, row in editable_users.iterrows()
             }
 
@@ -546,8 +572,9 @@ with tab2:
                 selected_user_label
             ]
 
-            selected_user = users_df[
-                users_df["id"] == selected_user_id
+            selected_user = editable_users[
+                editable_users["id"].astype(str)
+                == str(selected_user_id)
             ].iloc[0]
 
             current_role = selected_user["role"]
@@ -567,16 +594,24 @@ with tab2:
 
                 try:
 
-                    update_user_role(
+                    result = update_user_role(
                         selected_user_id,
                         new_role
                     )
 
-                    st.success(
-                        "Đã cập nhật quyền thành công."
-                    )
+                    if result is None:
 
-                    st.rerun()
+                        st.error(
+                            "Không tìm thấy tài khoản."
+                        )
+
+                    else:
+
+                        st.success(
+                            "Đã cập nhật quyền thành công."
+                        )
+
+                        st.rerun()
 
                 except Exception as e:
 
@@ -592,7 +627,9 @@ with tab2:
 
     else:
 
-        st.info("Chưa có tài khoản người dùng.")
+        st.info(
+            "Chưa có tài khoản người dùng."
+        )
 
 
 # ==========================================
@@ -612,6 +649,10 @@ with tab3:
         "Nhập lãi suất theo đơn vị %/năm. "
         "Ví dụ: 5.5 nghĩa là 5.5%/năm."
     )
+
+    # ------------------------------
+    # ADD / UPDATE INTEREST RATE
+    # ------------------------------
 
     with st.form("add_interest_rate_form"):
 
@@ -653,13 +694,15 @@ with tab3:
 
             if not bank_name.strip():
 
-                st.error("Vui lòng nhập tên ngân hàng.")
+                st.error(
+                    "Vui lòng nhập tên ngân hàng."
+                )
 
             else:
 
                 try:
 
-                    save_interest_rate(
+                    add_interest_rate(
                         bank_name=bank_name.strip(),
                         term_months=term_months,
                         interest_rate=annual_rate_percent / 100,
@@ -680,6 +723,10 @@ with tab3:
 
     st.divider()
 
+    # ------------------------------
+    # DISPLAY INTEREST RATES
+    # ------------------------------
+
     st.markdown("### Current Interest Rates")
 
     if not rates_df.empty:
@@ -687,7 +734,10 @@ with tab3:
         display_rates = rates_df.copy()
 
         display_rates["interest_rate"] = (
-            display_rates["interest_rate"] * 100
+            pd.to_numeric(
+                display_rates["interest_rate"],
+                errors="coerce"
+            ).fillna(0) * 100
         ).map(lambda x: f"{x:.2f}%")
 
         display_rates = display_rates.rename(
@@ -707,6 +757,10 @@ with tab3:
             hide_index=True
         )
 
+        # ------------------------------
+        # DELETE INTEREST RATE
+        # ------------------------------
+
         st.markdown("### Delete Interest Rate")
 
         rate_options = {
@@ -714,7 +768,7 @@ with tab3:
                 f"{row['bank_name']} - "
                 f"{row['term_months']} tháng "
                 f"(ID: {row['id']})"
-            ): int(row["id"])
+            ): row["id"]
             for _, row in rates_df.iterrows()
         }
 
@@ -739,13 +793,23 @@ with tab3:
 
             try:
 
-                remove_interest_rate(
+                deleted = delete_interest_rate(
                     selected_rate_id
                 )
 
-                st.success("Đã xóa lãi suất.")
+                if deleted:
 
-                st.rerun()
+                    st.success(
+                        "Đã xóa lãi suất thành công."
+                    )
+
+                    st.rerun()
+
+                else:
+
+                    st.warning(
+                        "Không tìm thấy lãi suất cần xóa."
+                    )
 
             except Exception as e:
 
@@ -761,21 +825,21 @@ with tab3:
 
 
 # ==========================================
-# TAB 4: DATABASE OVERVIEW
+# TAB 4: JSON STORAGE OVERVIEW
 # ==========================================
 
 with tab4:
 
-    st.subheader("Database Overview")
+    st.subheader("JSON Storage Overview")
 
     st.caption(
-        "Thống kê số lượng bản ghi trong từng bảng dữ liệu."
+        "Thống kê số lượng bản ghi trong kho dữ liệu JSON."
     )
 
     database_df = pd.DataFrame(
         [
             {
-                "Table": table,
+                "Data Collection": table,
                 "Number of Records": count
             }
             for table, count in database_counts.items()
@@ -788,12 +852,16 @@ with tab4:
         hide_index=True
     )
 
+    # ------------------------------
+    # JSON RECORD CHART
+    # ------------------------------
+
     fig = px.bar(
         database_df,
-        x="Table",
+        x="Data Collection",
         y="Number of Records",
         text="Number of Records",
-        title="Database Records"
+        title="JSON Storage Records"
     )
 
     fig.update_layout(
@@ -805,19 +873,38 @@ with tab4:
         use_container_width=True
     )
 
+    st.divider()
+
+    st.markdown("### Storage Information")
+
+    st.write(
+        "**Storage type:** Local JSON"
+    )
+
+    st.write(
+        "**Data file:** `.finsave_data.json`"
+    )
+
+    st.write(
+        "**Collections:** users, calculations, "
+        "savings_goals, interest_rates, settings"
+    )
+
     st.warning(
-        "Không chỉnh sửa trực tiếp hoặc xóa dữ liệu cơ sở dữ liệu "
-        "nếu chưa có bản sao lưu."
+        "Hãy sao lưu dữ liệu JSON thường xuyên. "
+        "Không xóa hoặc chỉnh sửa trực tiếp file dữ liệu "
+        "khi ứng dụng đang hoạt động."
     )
 
 
 # ==========================================
-# 8. FOOTER
+# 11. FOOTER
 # ==========================================
 
 st.divider()
 
 st.caption(
     "FinSave Admin Dashboard | "
+    "JSON Storage | "
     "Authorized administrator access only."
 )
