@@ -6,8 +6,8 @@ from supabase import create_client
 @st.cache_resource
 def get_supabase_client():
     try:
-        url = st.secrets.get("SUPABASE_URL", "")
-        key = st.secrets.get("SUPABASE_KEY", "")
+        url = st.secrets.get("https://rfwwcmvbxzlazewpuvtt.supabase.co", "")
+        key = st.secrets.get("sb_publishable_oh7SUARLLnT_YHCimHRZCQ_p4EEcJ5h", "")
 
         if not url or not key:
             raise ValueError(
@@ -26,7 +26,6 @@ def get_supabase():
 
 def init_db():
     return get_supabase_client()
-
 
 # =====================================================
 # 2. INITIALIZE DATABASE
