@@ -1,158 +1,151 @@
 
 import os
-import sqlite3
-from datetime import datetime
+from datetime import datetime, date
+
+import streamlit as st
+from supabase import create_client
 
 
 # =====================================================
-# 1. DATABASE CONFIGURATION
+# 1. SUPABASE CONNECTION
 # =====================================================
 
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-DB_PATH = os.path.join(BASE_DIR, "finsave.db")
-
-
-def get_connection():
+@st.cache_resource
+def get_supabase_client():
     """
-    Tạo kết nối SQLite.
-    Row factory cho phép truy cập dữ liệu bằng tên cột.
+    Create and cache a Supabase client.
+    Read credentials from Streamlit Secrets or environment.
     """
 
-    conn = sqlite3.connect(DB_PATH, timeout=30)
-    conn.row_factory = sqlite3.Row
+    try:
+        supabase_url = st.secrets.get(
+            "SUPABASE_URL",
+            os.getenv("SUPABASE_URL", "")
+        )
 
-    conn.execute("PRAGMA foreign_keys = ON")
-    conn.execute("PRAGMA journal_mode = WAL")
+        supabase_key = st.secrets.get(
+            "SUPABASE_PUBLISHABLE_KEY",
+            os.getenv("SUPABASE_PUBLISHABLE_KEY", "")
+        )
 
-    return conn
+        # Support older anon-key configuration
+        if not supabase_key:
+            supabase_key = st.secrets.get(
+                "SUPABASE_KEY",
+                os.getenv("SUPABASE_KEY", "")
+            )
 
+        if not supabase_url or not supabase_key:
+            raise ValueError(
+                "Thiếu SUPABASE_URL hoặc SUPABASE_PUBLISHABLE_KEY."
+            )
 
-def get_current_time():
-    return datetime.now().isoformat(timespec="seconds")
+        return create_client(supabase_url, supabase_key)
 
+    except Exception as e:
+        raise RuntimeError(
+            f"Không thể kết nối Supabase: {e}"
+        )
 
-# =====================================================
-# 2. INITIALIZE DATABASE
-# =====================================================
 
 def init_db():
     """
-    Khởi tạo các bảng cần thiết cho FinSave.
-    Không xóa dữ liệu cũ nếu bảng đã tồn tại.
+    Supabase tables are created in SQL Editor.
+    This function checks whether the connection is available.
     """
-
-    conn = get_connection()
-
-    try:
-        cursor = conn.cursor()
-
-        # ---------------------------------------------
-        # USERS
-        # ---------------------------------------------
-
-        cursor.execute("""
-            CREATE TABLE IF NOT EXISTS users (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                username TEXT NOT NULL UNIQUE,
-                password_hash TEXT NOT NULL,
-                role TEXT NOT NULL DEFAULT 'user',
-                created_at TEXT DEFAULT CURRENT_TIMESTAMP
-            )
-        """)
-
-        # ---------------------------------------------
-        # CALCULATIONS
-        # ---------------------------------------------
-
-        cursor.execute("""
-            CREATE TABLE IF NOT EXISTS calculations (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                user_id INTEGER,
-                calculation_type TEXT NOT NULL,
-                principal REAL NOT NULL DEFAULT 0,
-                interest_rate REAL NOT NULL DEFAULT 0,
-                duration REAL NOT NULL DEFAULT 0,
-                interest REAL NOT NULL DEFAULT 0,
-                future_value REAL NOT NULL DEFAULT 0,
-                created_at TEXT DEFAULT CURRENT_TIMESTAMP,
-
-                FOREIGN KEY (user_id)
-                    REFERENCES users(id)
-                    ON DELETE SET NULL
-            )
-        """)
-
-        # ---------------------------------------------
-        # SAVINGS GOALS
-        # ---------------------------------------------
-
-        cursor.execute("""
-            CREATE TABLE IF NOT EXISTS savings_goals (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                user_id INTEGER NOT NULL,
-                goal_name TEXT NOT NULL,
-                target_amount REAL NOT NULL DEFAULT 0,
-                current_amount REAL NOT NULL DEFAULT 0,
-                deadline TEXT,
-                created_at TEXT DEFAULT CURRENT_TIMESTAMP,
-
-                FOREIGN KEY (user_id)
-                    REFERENCES users(id)
-                    ON DELETE CASCADE
-            )
-        """)
-
-        # ---------------------------------------------
-        # INTEREST RATES
-        # ---------------------------------------------
-
-        cursor.execute("""
-            CREATE TABLE IF NOT EXISTS interest_rates (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                bank_name TEXT NOT NULL,
-                term_months INTEGER NOT NULL,
-                interest_rate REAL NOT NULL,
-                note TEXT DEFAULT '',
-                updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
-
-                UNIQUE(bank_name, term_months)
-            )
-        """)
-
-        # ---------------------------------------------
-        # SETTINGS
-        # ---------------------------------------------
-
-        cursor.execute("""
-            CREATE TABLE IF NOT EXISTS settings (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                setting_key TEXT NOT NULL UNIQUE,
-                setting_value TEXT
-            )
-        """)
-
-        # ---------------------------------------------
-        # INDEXES
-        # ---------------------------------------------
-
-        cursor.execute("""
-            CREATE INDEX IF NOT EXISTS idx_calculations_user
-            ON calculations(user_id)
-        """)
-
-        cursor.execute("""
-            CREATE INDEX IF NOT EXISTS idx_goals_user
-            ON savings_goals(user_id)
-        """)
-
-        conn.commit()
-
-    finally:
-        conn.close()
+    return get_supabase_client()
 
 
 # =====================================================
-# 3. CALCULATION HISTORY
+# 2. HELPER FUNCTIONS
+# =====================================================
+
+def _client():
+    return get_supabase_client()
+
+
+def _to_float(value):
+    try:
+        return float(value or 0)
+    except (ValueError, TypeError):
+        return 0.0
+
+
+def _check_user_id(user_id):
+    if not user_id:
+        raise ValueError(
+            "Không xác định được tài khoản người dùng."
+        )
+
+
+# =====================================================
+# 3. DASHBOARD SUMMARY
+# =====================================================
+
+def get_dashboard_summary(user_id=None):
+    """
+    Get calculation statistics.
+    Pass user_id to retrieve only that user's data.
+    """
+
+    query = _client().table("calculations").select("*")
+
+    if user_id:
+        query = query.eq("user_id", str(user_id))
+
+    records = query.execute().data or []
+
+    total_calculations = len(records)
+
+    total_principal = sum(
+        _to_float(row.get("principal"))
+        for row in records
+    )
+
+    total_interest = sum(
+        _to_float(row.get("interest"))
+        for row in records
+    )
+
+    total_future_value = sum(
+        _to_float(row.get("future_value"))
+        for row in records
+    )
+
+    return {
+        "total_calculations": total_calculations,
+        "total_principal": total_principal,
+        "total_interest": total_interest,
+        "total_future_value": total_future_value
+    }
+
+
+# =====================================================
+# 4. RECENT CALCULATIONS
+# =====================================================
+
+def get_recent_calculations(limit=5, user_id=None):
+    query = (
+        _client()
+        .table("calculations")
+        .select("*")
+    )
+
+    if user_id:
+        query = query.eq("user_id", str(user_id))
+
+    response = (
+        query
+        .order("created_at", desc=True)
+        .limit(int(limit))
+        .execute()
+    )
+
+    return response.data or []
+
+
+# =====================================================
+# 5. SAVE CALCULATION
 # =====================================================
 
 def save_calculation(
@@ -164,246 +157,73 @@ def save_calculation(
     interest,
     future_value
 ):
-    """
-    Lưu kết quả tính toán.
-    """
+    _check_user_id(user_id)
 
-    conn = get_connection()
+    data = {
+        "user_id": str(user_id),
+        "calculation_type": str(calculation_type),
+        "principal": _to_float(principal),
+        "interest_rate": _to_float(interest_rate),
+        "duration": _to_float(duration),
+        "interest": _to_float(interest),
+        "future_value": _to_float(future_value),
+        "created_at": datetime.now().astimezone().isoformat()
+    }
 
-    try:
-        cursor = conn.cursor()
-
-        cursor.execute("""
-            INSERT INTO calculations (
-                user_id,
-                calculation_type,
-                principal,
-                interest_rate,
-                duration,
-                interest,
-                future_value,
-                created_at
-            )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-        """, (
-            user_id,
-            calculation_type,
-            principal,
-            interest_rate,
-            duration,
-            interest,
-            future_value,
-            get_current_time()
-        ))
-
-        conn.commit()
-
-        return cursor.lastrowid
-
-    finally:
-        conn.close()
-
-
-def get_recent_calculations(limit=5, user_id=None):
-    """
-    Lấy các phép tính gần đây.
-
-    Nếu truyền user_id thì chỉ lấy dữ liệu của người đó.
-    Nếu không truyền user_id thì lấy toàn bộ dữ liệu.
-    """
-
-    conn = get_connection()
-
-    try:
-        cursor = conn.cursor()
-
-        if user_id is not None:
-
-            cursor.execute("""
-                SELECT *
-                FROM calculations
-                WHERE user_id = ?
-                ORDER BY created_at DESC
-                LIMIT ?
-            """, (user_id, limit))
-
-        else:
-
-            cursor.execute("""
-                SELECT *
-                FROM calculations
-                ORDER BY created_at DESC
-                LIMIT ?
-            """, (limit,))
-
-        return [dict(row) for row in cursor.fetchall()]
-
-    finally:
-        conn.close()
-
-
-def delete_calculation(calculation_id, user_id=None):
-    """
-    Xóa một phép tính.
-    Có user_id thì chỉ xóa bản ghi của người đó.
-    """
-
-    conn = get_connection()
-
-    try:
-        cursor = conn.cursor()
-
-        if user_id is not None:
-
-            cursor.execute("""
-                DELETE FROM calculations
-                WHERE id = ? AND user_id = ?
-            """, (calculation_id, user_id))
-
-        else:
-
-            cursor.execute("""
-                DELETE FROM calculations
-                WHERE id = ?
-            """, (calculation_id,))
-
-        conn.commit()
-
-        return cursor.rowcount > 0
-
-    finally:
-        conn.close()
-
-
-def get_dashboard_summary(user_id=None):
-    """
-    Thống kê tổng quan.
-    Có thể lọc theo từng người dùng.
-    """
-
-    conn = get_connection()
-
-    try:
-        cursor = conn.cursor()
-
-        if user_id is not None:
-
-            cursor.execute("""
-                SELECT
-                    COUNT(*) AS total_calculations,
-                    COALESCE(SUM(principal), 0) AS total_principal,
-                    COALESCE(SUM(interest), 0) AS total_interest,
-                    COALESCE(SUM(future_value), 0) AS total_future_value
-                FROM calculations
-                WHERE user_id = ?
-            """, (user_id,))
-
-        else:
-
-            cursor.execute("""
-                SELECT
-                    COUNT(*) AS total_calculations,
-                    COALESCE(SUM(principal), 0) AS total_principal,
-                    COALESCE(SUM(interest), 0) AS total_interest,
-                    COALESCE(SUM(future_value), 0) AS total_future_value
-                FROM calculations
-            """)
-
-        row = cursor.fetchone()
-
-        return dict(row)
-
-    finally:
-        conn.close()
+    return (
+        _client()
+        .table("calculations")
+        .insert(data)
+        .execute()
+    )
 
 
 # =====================================================
-# 4. SAVINGS GOALS
+# 6. SAVINGS GOALS
 # =====================================================
 
 def add_savings_goal(
     user_id,
     goal_name,
     target_amount,
-    current_amount,
-    deadline
+    current_amount=0,
+    deadline=None
 ):
-    """
-    Tạo mục tiêu tiết kiệm mới.
-    """
+    _check_user_id(user_id)
 
-    if target_amount <= 0:
-        raise ValueError("Số tiền mục tiêu phải lớn hơn 0.")
+    data = {
+        "user_id": str(user_id),
+        "goal_name": str(goal_name),
+        "target_amount": _to_float(target_amount),
+        "current_amount": _to_float(current_amount),
+        "deadline": (
+            deadline.isoformat()
+            if isinstance(deadline, date)
+            else deadline
+        )
+    }
 
-    if current_amount < 0:
-        raise ValueError("Số tiền hiện có không hợp lệ.")
-
-    conn = get_connection()
-
-    try:
-        cursor = conn.cursor()
-
-        cursor.execute("""
-            INSERT INTO savings_goals (
-                user_id,
-                goal_name,
-                target_amount,
-                current_amount,
-                deadline,
-                created_at
-            )
-            VALUES (?, ?, ?, ?, ?, ?)
-        """, (
-            user_id,
-            goal_name,
-            target_amount,
-            current_amount,
-            str(deadline),
-            get_current_time()
-        ))
-
-        conn.commit()
-
-        return cursor.lastrowid
-
-    finally:
-        conn.close()
+    return (
+        _client()
+        .table("savings_goals")
+        .insert(data)
+        .execute()
+    )
 
 
 def get_savings_goals(user_id=None):
-    """
-    Lấy danh sách mục tiêu tiết kiệm.
+    _check_user_id(user_id)
 
-    Nếu có user_id: chỉ lấy mục tiêu của người đó.
-    Nếu không có user_id: lấy tất cả mục tiêu.
-    """
+    response = (
+        _client()
+        .table("savings_goals")
+        .select("*")
+        .eq("user_id", str(user_id))
+        .order("created_at", desc=True)
+        .execute()
+    )
 
-    conn = get_connection()
-
-    try:
-        cursor = conn.cursor()
-
-        if user_id is not None:
-
-            cursor.execute("""
-                SELECT *
-                FROM savings_goals
-                WHERE user_id = ?
-                ORDER BY created_at DESC
-            """, (user_id,))
-
-        else:
-
-            cursor.execute("""
-                SELECT *
-                FROM savings_goals
-                ORDER BY created_at DESC
-            """)
-
-        return [dict(row) for row in cursor.fetchall()]
-
-    finally:
-        conn.close()
+    return response.data or []
 
 
 def update_savings_goal(
@@ -411,68 +231,35 @@ def update_savings_goal(
     current_amount,
     user_id
 ):
-    """
-    Cập nhật số tiền hiện có của mục tiêu.
+    _check_user_id(user_id)
 
-    Chỉ người sở hữu mục tiêu mới được cập nhật.
-    """
-
-    if current_amount < 0:
-        raise ValueError("Số tiền hiện có không được âm.")
-
-    conn = get_connection()
-
-    try:
-        cursor = conn.cursor()
-
-        cursor.execute("""
-            UPDATE savings_goals
-            SET current_amount = ?
-            WHERE id = ? AND user_id = ?
-        """, (
-            current_amount,
-            goal_id,
-            user_id
-        ))
-
-        conn.commit()
-
-        return cursor.rowcount > 0
-
-    finally:
-        conn.close()
+    return (
+        _client()
+        .table("savings_goals")
+        .update({
+            "current_amount": _to_float(current_amount)
+        })
+        .eq("id", int(goal_id))
+        .eq("user_id", str(user_id))
+        .execute()
+    )
 
 
 def delete_savings_goal(goal_id, user_id):
-    """
-    Xóa mục tiêu tiết kiệm.
+    _check_user_id(user_id)
 
-    Chỉ người sở hữu mục tiêu mới được xóa.
-    """
-
-    conn = get_connection()
-
-    try:
-        cursor = conn.cursor()
-
-        cursor.execute("""
-            DELETE FROM savings_goals
-            WHERE id = ? AND user_id = ?
-        """, (
-            goal_id,
-            user_id
-        ))
-
-        conn.commit()
-
-        return cursor.rowcount > 0
-
-    finally:
-        conn.close()
+    return (
+        _client()
+        .table("savings_goals")
+        .delete()
+        .eq("id", int(goal_id))
+        .eq("user_id", str(user_id))
+        .execute()
+    )
 
 
 # =====================================================
-# 5. INTEREST RATE MANAGEMENT
+# 7. INTEREST RATES
 # =====================================================
 
 def add_interest_rate(
@@ -481,264 +268,88 @@ def add_interest_rate(
     interest_rate,
     note=""
 ):
-    """
-    Thêm hoặc cập nhật lãi suất ngân hàng.
-    """
+    data = {
+        "bank_name": str(bank_name).strip(),
+        "term_months": int(term_months),
+        "interest_rate": _to_float(interest_rate),
+        "note": str(note),
+        "updated_at": datetime.now().astimezone().isoformat()
+    }
 
-    bank_name = str(bank_name).strip()
-
-    if not bank_name:
-        raise ValueError("Tên ngân hàng không được để trống.")
-
-    if term_months <= 0:
-        raise ValueError("Kỳ hạn phải lớn hơn 0.")
-
-    if interest_rate < 0:
-        raise ValueError("Lãi suất không được âm.")
-
-    conn = get_connection()
-
-    try:
-        cursor = conn.cursor()
-
-        cursor.execute("""
-            INSERT INTO interest_rates (
-                bank_name,
-                term_months,
-                interest_rate,
-                note,
-                updated_at
-            )
-            VALUES (?, ?, ?, ?, ?)
-
-            ON CONFLICT(bank_name, term_months)
-            DO UPDATE SET
-                interest_rate = excluded.interest_rate,
-                note = excluded.note,
-                updated_at = excluded.updated_at
-        """, (
-            bank_name,
-            term_months,
-            interest_rate,
-            note,
-            get_current_time()
-        ))
-
-        conn.commit()
-
-        return True
-
-    finally:
-        conn.close()
-
-
-def get_interest_rates():
-    """
-    Lấy danh sách lãi suất ngân hàng.
-    """
-
-    conn = get_connection()
-
-    try:
-        cursor = conn.cursor()
-
-        cursor.execute("""
-            SELECT *
-            FROM interest_rates
-            ORDER BY bank_name, term_months
-        """)
-
-        return [dict(row) for row in cursor.fetchall()]
-
-    finally:
-        conn.close()
-
-
-def delete_interest_rate(rate_id):
-    """
-    Xóa một mức lãi suất.
-    """
-
-    conn = get_connection()
-
-    try:
-        cursor = conn.cursor()
-
-        cursor.execute("""
-            DELETE FROM interest_rates
-            WHERE id = ?
-        """, (rate_id,))
-
-        conn.commit()
-
-        return cursor.rowcount > 0
-
-    finally:
-        conn.close()
-
-
-# Tên hàm tương thích với một số phiên bản trang Admin.
-
-def save_interest_rate(
-    bank_name,
-    term_months,
-    interest_rate,
-    note=""
-):
-    return add_interest_rate(
-        bank_name,
-        term_months,
-        interest_rate,
-        note
+    return (
+        _client()
+        .table("interest_rates")
+        .upsert(
+            data,
+            on_conflict="bank_name,term_months"
+        )
+        .execute()
     )
 
 
-def remove_interest_rate(rate_id):
-    return delete_interest_rate(rate_id)
+def get_interest_rates():
+    response = (
+        _client()
+        .table("interest_rates")
+        .select("*")
+        .order("bank_name")
+        .execute()
+    )
+
+    return response.data or []
+
+
+def delete_interest_rate(rate_id):
+    return (
+        _client()
+        .table("interest_rates")
+        .delete()
+        .eq("id", int(rate_id))
+        .execute()
+    )
 
 
 # =====================================================
-# 6. SETTINGS
+# 8. DELETE CALCULATION
 # =====================================================
 
-def set_setting(setting_key, setting_value):
-    """
-    Lưu hoặc cập nhật một cài đặt hệ thống.
-    """
+def delete_calculation(calculation_id, user_id):
+    _check_user_id(user_id)
 
-    conn = get_connection()
-
-    try:
-        cursor = conn.cursor()
-
-        cursor.execute("""
-            INSERT INTO settings (
-                setting_key,
-                setting_value
-            )
-            VALUES (?, ?)
-
-            ON CONFLICT(setting_key)
-            DO UPDATE SET
-                setting_value = excluded.setting_value
-        """, (
-            setting_key,
-            str(setting_value)
-        ))
-
-        conn.commit()
-
-        return True
-
-    finally:
-        conn.close()
-
-
-def get_setting(setting_key, default=None):
-    """
-    Lấy giá trị cài đặt.
-    """
-
-    conn = get_connection()
-
-    try:
-        cursor = conn.cursor()
-
-        cursor.execute("""
-            SELECT setting_value
-            FROM settings
-            WHERE setting_key = ?
-        """, (setting_key,))
-
-        row = cursor.fetchone()
-
-        if row is None:
-            return default
-
-        return row["setting_value"]
-
-    finally:
-        conn.close()
+    return (
+        _client()
+        .table("calculations")
+        .delete()
+        .eq("id", int(calculation_id))
+        .eq("user_id", str(user_id))
+        .execute()
+    )
 
 
 # =====================================================
-# 7. ADMIN STATISTICS
+# 9. DATABASE STATISTICS
 # =====================================================
 
 def get_database_statistics():
-    """
-    Thống kê số lượng dữ liệu trong các bảng.
-    """
+    client = _client()
 
-    conn = get_connection()
+    tables = [
+        "profiles",
+        "calculations",
+        "savings_goals",
+        "interest_rates"
+    ]
 
-    try:
-        cursor = conn.cursor()
+    statistics = {}
 
-        tables = [
-            "users",
-            "calculations",
-            "savings_goals",
-            "interest_rates",
-            "settings"
-        ]
+    for table_name in tables:
+        response = (
+            client
+            .table(table_name)
+            .select("id")
+            .execute()
+        )
 
-        statistics = {}
+        statistics[table_name] = len(response.data or [])
 
-        for table in tables:
-
-            cursor.execute(
-                f"SELECT COUNT(*) FROM {table}"
-            )
-
-            statistics[table] = cursor.fetchone()[0]
-
-        return statistics
-
-    finally:
-        conn.close()
-
-
-def get_database_counts():
-    """
-    Tên hàm tương thích với trang Admin.
-    """
-
-    return get_database_statistics()
-
-
-def get_user_calculation_counts():
-    """
-    Thống kê số lượt tính toán của từng người dùng.
-    """
-
-    conn = get_connection()
-
-    try:
-        cursor = conn.cursor()
-
-        cursor.execute("""
-            SELECT
-                users.username,
-                COUNT(calculations.id) AS total_calculations
-            FROM users
-            LEFT JOIN calculations
-                ON users.id = calculations.user_id
-            GROUP BY users.id, users.username
-            ORDER BY total_calculations DESC
-        """)
-
-        return [dict(row) for row in cursor.fetchall()]
-
-    finally:
-        conn.close()
-
-
-# =====================================================
-# 8. STARTUP
-# =====================================================
-
-# Có thể gọi init_db() từ app.py.
-# Gọi lại hàm này cũng an toàn vì sử dụng
-# CREATE TABLE IF NOT EXISTS.
-
+    return statistics
