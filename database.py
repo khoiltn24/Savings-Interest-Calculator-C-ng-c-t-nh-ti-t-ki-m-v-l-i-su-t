@@ -15,8 +15,8 @@ def get_supabase_client():
     """
 
     try:
-        url = st.secrets.get("SUPABASE_URL")
-        key = st.secrets.get("SUPABASE_PUBLISHABLE_KEY")
+        url = st.secrets.get("https://rfwwcmvbxzlazewpuvtt.supabase.co")
+        key = st.secrets.get("sb_publishable_oh7SUARLLnT_YHCimHRZCQ_p4EEcJ5h")
 
         if not url or not key:
             raise ValueError(
