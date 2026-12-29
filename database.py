@@ -353,3 +353,35 @@ def get_database_statistics():
         statistics[table_name] = len(response.data or [])
 
     return statistics
+
+
+# =====================================================
+# SUPABASE CONNECTION
+# =====================================================
+
+import streamlit as st
+from supabase import create_client
+
+
+@st.cache_resource
+def get_supabase():
+
+    try:
+        supabase_url = st.secrets["SUPABASE_URL"]
+        supabase_key = st.secrets["SUPABASE_KEY"]
+
+        if not supabase_url or not supabase_key:
+            raise ValueError("Thiếu thông tin Supabase.")
+
+        client = create_client(
+            supabase_url,
+            supabase_key
+        )
+
+        return client
+
+    except Exception as e:
+        raise RuntimeError(
+            f"Không thể kết nối Supabase: {e}"
+        )
+
