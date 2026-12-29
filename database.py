@@ -1,51 +1,33 @@
 
 import streamlit as st
 from supabase import create_client
-from datetime import datetime, timezone
 
-
-# =====================================================
-# 1. SUPABASE CONNECTION
-# =====================================================
 
 @st.cache_resource
 def get_supabase_client():
-    """
-    Kết nối Supabase bằng URL và Publishable Key
-    được lưu trong Streamlit Secrets.
-    """
-
     try:
-        # Lấy thông tin từ Streamlit Secrets
-        url = st.secrets["rfwwcmvbxzlazewpuvtt"]
-        key = st.secrets["sb_publishable_oh7SUARLLnT_YHCimHRZCQ_p4EEcJ5h"]
+        # Đọc URL từ Secrets
+        url = st.secrets.get("https://rfwwcmvbxzlazewpuvtt.supabase.co")
 
-        # Kiểm tra cấu hình
+        # Hỗ trợ cả tên key cũ và tên key mới
+        key = (
+            st.secrets.get("sb_publishable_oh7SUARLLnT_YHCimHRZCQ_p4EEcJ5h")
+            or st.secrets.get("sb_publishable_oh7SUARLLnT_YHCimHRZCQ_p4EEcJ5h")
+        )
+
         if not url or not key:
             raise ValueError(
-                "SUPABASE_URL hoặc SUPABASE_PUBLISHABLE_KEY đang bị trống."
+                "Thiếu SUPABASE_URL hoặc SUPABASE_PUBLISHABLE_KEY trong Secrets."
             )
 
-        # Kết nối Supabase
-        client = create_client(url, key)
-
-        return client
-
-    except KeyError as e:
-        raise RuntimeError(
-            f"Không tìm thấy biến cấu hình trong Secrets: {e}"
-        )
+        return create_client(url, key)
 
     except Exception as e:
-        raise RuntimeError(
-            f"Không thể kết nối Supabase: {e}"
-        )
+        raise RuntimeError(f"Không thể kết nối Supabase: {e}")
 
 
-# Hàm tương thích với auth.py
 def get_supabase():
     return get_supabase_client()
-
 
 
 # =====================================================
