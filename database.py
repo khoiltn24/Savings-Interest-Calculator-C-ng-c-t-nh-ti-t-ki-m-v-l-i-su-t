@@ -6,27 +6,25 @@ from supabase import create_client
 @st.cache_resource
 def get_supabase_client():
     try:
-        # Đọc URL từ Secrets
-        url = st.secrets.get("https://rfwwcmvbxzlazewpuvtt.supabase.co")
-
-        # Hỗ trợ cả tên key cũ và tên key mới
-        key = (
-            st.secrets.get("sb_publishable_oh7SUARLLnT_YHCimHRZCQ_p4EEcJ5h")
-            or st.secrets.get("sb_publishable_oh7SUARLLnT_YHCimHRZCQ_p4EEcJ5h")
-        )
+        url = st.secrets.get("SUPABASE_URL", "")
+        key = st.secrets.get("SUPABASE_KEY", "")
 
         if not url or not key:
             raise ValueError(
-                "Thiếu SUPABASE_URL hoặc SUPABASE_PUBLISHABLE_KEY trong Secrets."
+                "Không tìm thấy SUPABASE_URL hoặc SUPABASE_KEY trong Secrets."
             )
 
-        return create_client(url, key)
+        return create_client(url.strip(), key.strip())
 
     except Exception as e:
-        raise RuntimeError(f"Không thể kết nối Supabase: {e}")
+        raise RuntimeError(f"Lỗi kết nối Supabase: {e}")
 
 
 def get_supabase():
+    return get_supabase_client()
+
+
+def init_db():
     return get_supabase_client()
 
 
