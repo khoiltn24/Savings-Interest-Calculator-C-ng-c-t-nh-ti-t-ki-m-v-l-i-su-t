@@ -2,14 +2,18 @@
 import streamlit as st
 import pandas as pd
 
-from database import init_db
+from database import (
+    init_db,
+    get_dashboard_summary,
+    get_recent_calculations
+)
+
 from auth import (
     is_logged_in,
     get_current_user,
     show_auth_page,
     logout,
-    is_admin,
-    create_admin_from_secrets
+    is_admin
 )
 
 
@@ -26,18 +30,10 @@ st.set_page_config(
 
 
 # =====================================================
-# 2. INITIALIZE DATABASE AND ADMIN
+# 2. INITIALIZE LOCAL STORAGE
 # =====================================================
 
 init_db()
-
-try:
-    create_admin_from_secrets()
-except Exception as e:
-    st.warning(
-        "Không thể khởi tạo tài khoản Admin. "
-        "Vui lòng kiểm tra cấu hình Streamlit Secrets."
-    )
 
 
 # =====================================================
@@ -91,11 +87,7 @@ p, label, span {
     color: white;
 }
 
-.stNumberInput input {
-    background-color: #172235;
-    color: white;
-}
-
+.stNumberInput input,
 .stTextInput input {
     background-color: #172235;
     color: white;
@@ -132,12 +124,10 @@ hr {
 # =====================================================
 
 def format_vnd(value):
-    """Định dạng số tiền Việt Nam đồng."""
     return f"{value:,.0f} ₫".replace(",", ".")
 
 
 def calculate_compound_interest(principal, rate, years):
-    """Tính lãi kép theo năm."""
 
     future_value = principal * (
         (1 + rate / 100) ** years
@@ -149,13 +139,12 @@ def calculate_compound_interest(principal, rate, years):
 
 
 # =====================================================
-# 5. SIDEBAR INFORMATION
+# 5. SIDEBAR
 # =====================================================
 
 with st.sidebar:
 
     st.markdown("# 💰 FinSave")
-
     st.caption("SMART SAVINGS PLATFORM")
 
     st.divider()
@@ -164,9 +153,7 @@ with st.sidebar:
 
         user = get_current_user()
 
-        st.success(
-            f"Đang đăng nhập: {user['username']}"
-        )
+        st.success(f"Xin chào, {user['username']}")
 
         if is_admin():
             st.info("Quyền tài khoản: Admin")
@@ -183,19 +170,15 @@ with st.sidebar:
     else:
 
         st.warning("Bạn chưa đăng nhập.")
-
-        st.caption(
-            "Đăng nhập tại trang chủ để sử dụng "
-            "các chức năng yêu cầu tài khoản."
-        )
+        st.caption("Đăng nhập để quản lý tài chính cá nhân.")
 
     st.divider()
 
-    st.caption("FinSave Version 1.0")
+    st.caption("FinSave Version 2.0")
 
 
 # =====================================================
-# 6. MAIN HEADER
+# 6. HEADER
 # =====================================================
 
 st.markdown("# 💰 FinSave")
@@ -204,11 +187,10 @@ st.markdown(
     "### Nền tảng tính toán và quản lý tiết kiệm thông minh"
 )
 
-st.write(
-    "FinSave giúp bạn tính toán lãi suất, "
-    "dự báo giá trị tiết kiệm trong tương lai "
-    "và lập kế hoạch tài chính cá nhân."
-)
+st.write("""
+FinSave giúp bạn tính toán lãi suất, dự báo giá trị
+tiết kiệm trong tương lai và lập kế hoạch tài chính cá nhân.
+""")
 
 st.divider()
 
@@ -228,8 +210,6 @@ if not is_logged_in():
 
     show_auth_page()
 
-    st.divider()
-
 else:
 
     user = get_current_user()
@@ -245,13 +225,9 @@ else:
         )
 
         if is_admin():
-            st.success(
-                "Bạn đang sử dụng tài khoản quản trị viên."
-            )
+            st.success("Bạn đang sử dụng tài khoản Admin.")
         else:
-            st.info(
-                "Bạn đang sử dụng tài khoản người dùng."
-            )
+            st.info("Bạn đang sử dụng tài khoản User.")
 
     with col2:
 
@@ -266,7 +242,7 @@ else:
 
 
 # =====================================================
-# 8. FINANCIAL TOOLS OVERVIEW
+# 8. TOOL OVERVIEW
 # =====================================================
 
 st.markdown("## 📊 Các công cụ của FinSave")
@@ -293,21 +269,72 @@ with tool_col2:
         <p>• Mục tiêu tiết kiệm</p>
         <p>• Lịch sử tính toán</p>
         <p>• Quản lý tài khoản</p>
-        <p>• Quản trị hệ thống</p>
+        <p>• Quản trị Admin</p>
     </div>
     """, unsafe_allow_html=True)
 
-
 st.caption(
-    "Chọn chức năng tương ứng tại thanh điều hướng bên trái."
+    "Chọn chức năng tại thanh điều hướng bên trái."
 )
 
 st.divider()
 
 
 # =====================================================
-# 9. QUICK COMPOUND INTEREST CALCULATOR
+# 9. DASHBOARD SUMMARY
 # =====================================================
+
+st.markdown("## 📊 Tổng quan tài chính")
+
+if is_logged_in():
+
+    user = get_current_user()
+
+    summary = get_dashboard_summary(
+        user_id=user["id"]
+    )
+
+else:
+
+    summary = {
+        "total_calculations": 0,
+        "total_principal": 0,
+        "total_interest": 0,
+        "total_future_value": 0
+    }
+
+c1, c2, c3, c4 = st.columns(4)
+
+with c1:
+    st.metric(
+        "Tổng lượt tính toán",
+        f"{summary['total_calculations']:,}"
+    )
+
+with c2:
+    st.metric(
+        "Tổng vốn đã tính",
+        format_vnd(summary["total_principal"])
+    )
+
+with c3:
+    st.metric(
+        "Tổng tiền lãi",
+        format_vnd(summary["total_interest"])
+    )
+
+with c4:
+    st.metric(
+        "Giá trị tương lai",
+        format_vnd(summary["total_future_value"])
+    )
+
+
+# =====================================================
+# 10. QUICK COMPOUND CALCULATOR
+# =====================================================
+
+st.divider()
 
 st.markdown("## 🧮 Công cụ tính lãi kép nhanh")
 
@@ -357,35 +384,20 @@ interest, future_value = calculate_compound_interest(
     years
 )
 
-
-st.write("")
-
 result1, result2, result3 = st.columns(3)
 
 with result1:
-
-    st.metric(
-        "Vốn ban đầu",
-        format_vnd(principal)
-    )
+    st.metric("Vốn ban đầu", format_vnd(principal))
 
 with result2:
-
-    st.metric(
-        "Tiền lãi dự kiến",
-        format_vnd(interest)
-    )
+    st.metric("Tiền lãi dự kiến", format_vnd(interest))
 
 with result3:
-
-    st.metric(
-        "Tổng tiền nhận được",
-        format_vnd(future_value)
-    )
+    st.metric("Tổng tiền nhận được", format_vnd(future_value))
 
 
 # =====================================================
-# 10. SAVINGS GROWTH CHART
+# 11. GROWTH CHART
 # =====================================================
 
 st.markdown("### 📈 Biểu đồ tăng trưởng tiết kiệm")
@@ -403,7 +415,6 @@ for year in range(int(years) + 1):
         "Giá trị tiết kiệm": amount
     })
 
-
 df_chart = pd.DataFrame(chart_data)
 
 st.line_chart(
@@ -411,16 +422,69 @@ st.line_chart(
     use_container_width=True
 )
 
-
 st.caption(
-    "Lưu ý: Kết quả mô phỏng giả định lãi suất cố định "
+    "Kết quả mô phỏng giả định lãi suất cố định "
     "và nhập lãi hàng năm. Chưa tính thuế, phí "
     "hoặc điều kiện rút tiền trước hạn."
 )
 
 
 # =====================================================
-# 11. QUICK GUIDE
+# 12. RECENT HISTORY
+# =====================================================
+
+st.divider()
+
+st.markdown("## 📜 Lịch sử tính toán gần đây")
+
+if is_logged_in():
+
+    user = get_current_user()
+
+    recent_records = get_recent_calculations(
+        limit=5,
+        user_id=user["id"]
+    )
+
+    if recent_records:
+
+        df_history = pd.DataFrame(recent_records)
+
+        columns = [
+            "calculation_type",
+            "principal",
+            "interest",
+            "future_value",
+            "created_at"
+        ]
+
+        df_history = df_history[columns]
+
+        df_history = df_history.rename(columns={
+            "calculation_type": "Loại tính toán",
+            "principal": "Vốn ban đầu",
+            "interest": "Tiền lãi",
+            "future_value": "Giá trị tương lai",
+            "created_at": "Ngày thực hiện"
+        })
+
+        st.dataframe(
+            df_history,
+            use_container_width=True,
+            hide_index=True
+        )
+
+    else:
+
+        st.info("Bạn chưa có lịch sử tính toán.")
+
+else:
+
+    st.info("Đăng nhập để xem lịch sử tính toán.")
+
+
+# =====================================================
+# 13. GUIDE
 # =====================================================
 
 st.divider()
@@ -428,16 +492,18 @@ st.divider()
 st.markdown("## 💡 Hướng dẫn sử dụng")
 
 st.markdown("""
-1. Chọn chức năng muốn sử dụng ở thanh điều hướng bên trái.
-2. Nhập số tiền, lãi suất và thời gian phù hợp.
-3. Xem kết quả tính toán và biểu đồ.
-4. Đăng nhập để lưu và quản lý các mục tiêu tiết kiệm.
-5. Tài khoản Admin có thể truy cập trang quản trị.
+1. Đăng ký tài khoản FinSave.
+2. Đăng nhập để sử dụng các chức năng.
+3. Chọn công cụ tính toán ở thanh điều hướng.
+4. Nhập số tiền, lãi suất và thời gian.
+5. Xem kết quả và biểu đồ.
+6. Quản lý lịch sử và mục tiêu tiết kiệm.
+7. Admin có thể quản lý tài khoản và lãi suất.
 """)
 
 
 # =====================================================
-# 12. FOOTER
+# 14. FOOTER
 # =====================================================
 
 st.divider()
@@ -456,7 +522,7 @@ with col2:
 
     st.markdown(
         "<div style='text-align:right;color:#64748b;'>"
-        "FinSave © 2026 | Version 1.0"
+        "FinSave © 2026 | Version 2.0"
         "</div>",
         unsafe_allow_html=True
     )
