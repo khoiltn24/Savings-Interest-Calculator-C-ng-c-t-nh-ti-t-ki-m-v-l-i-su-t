@@ -1,6 +1,9 @@
-
+import os
 import streamlit as st
 import pandas as pd
+
+from google import genai
+from google.genai import types
 
 from database import (
     init_db,
@@ -15,6 +18,61 @@ from auth import (
     logout,
     is_admin
 )
+
+# =====================================================
+# 0. GEMINI API CONFIGURATION
+# =====================================================
+
+GEMINI_MODEL = "gemini-3.5-flash-lite"
+
+
+def get_gemini_api_key():
+    # Ưu tiên Streamlit Secrets, sau đó đến biến môi trường
+    try:
+        if "GEMINI_API_KEY" in st.secrets and st.secrets["GEMINI_API_KEY"]:
+            return st.secrets["GEMINI_API_KEY"]
+    except Exception:
+        pass
+    return os.getenv("GEMINI_API_KEY", "")
+
+
+def ask_finsave_chatbot(messages, user_context=""):
+    api_key = get_gemini_api_key()
+    if not api_key:
+        return (
+            "Chưa cấu hình `GEMINI_API_KEY`. Hãy thêm key vào Streamlit Secrets "
+            "hoặc biến môi trường rồi khởi động lại ứng dụng."
+        )
+
+    client = genai.Client(api_key=api_key)
+
+    system_instruction = (
+        "Bạn là FinSave AI Chatbot — trợ lý tài chính cá nhân thông minh, "
+        "trả lời ngắn gọn, rõ ràng bằng tiếng Việt. Hỗ trợ tính toán tiết kiệm, "
+        "lãi kép, trả góp, lập kế hoạch mục tiêu tài chính và giải thích rủi ro."
+    )
+    if user_context:
+        system_instruction += f"\nNgữ cảnh người dùng hiện tại: {user_context}"
+
+    contents = []
+    for msg in messages:
+        role = "model" if msg["role"] == "assistant" else "user"
+        contents.append(
+            types.Content(
+                role=role,
+                parts=[types.Part.from_text(text=msg["content"])]
+            )
+        )
+
+    response = client.models.generate_content(
+        model=GEMINI_MODEL,
+        contents=contents,
+        config=types.GenerateContentConfig(
+            system_instruction=system_instruction,
+            temperature=0.5,
+        ),
+    )
+    return response.text or "Không nhận được nội dung phản hồi từ Gemini."
 
 
 # =====================================================
@@ -128,13 +186,10 @@ def format_vnd(value):
 
 
 def calculate_compound_interest(principal, rate, years):
-
     future_value = principal * (
         (1 + rate / 100) ** years
     )
-
     interest = future_value - principal
-
     return interest, future_value
 
 
@@ -270,6 +325,7 @@ with tool_col2:
         <p>• Lịch sử tính toán</p>
         <p>• Quản lý tài khoản</p>
         <p>• Quản trị Admin</p>
+        <p>• FinSave AI Chatbot</p>
     </div>
     """, unsafe_allow_html=True)
 
@@ -481,6 +537,56 @@ if is_logged_in():
 else:
 
     st.info("Đăng nhập để xem lịch sử tính toán.")
+
+
+# =====================================================
+# 12B. FINSAVE AI CHATBOT
+# =====================================================
+
+st.divider()
+
+st.markdown("## 🤖 FinSave AI Chatbot")
+st.caption(f"Trợ lý tài chính cá nhân của bạn • Model: `{GEMINI_MODEL}`")
+
+if "chat_messages" not in st.session_state:
+    st.session_state.chat_messages = []
+
+if st.button("🗑️ Xóa cuộc trò chuyện", key="clear_chat_home"):
+    st.session_state.chat_messages = []
+    st.rerun()
+
+for msg in st.session_state.chat_messages:
+    with st.chat_message(msg["role"]):
+        st.markdown(msg["content"])
+
+prompt = st.chat_input("Bạn muốn hỏi FinSave AI điều gì?")
+
+if prompt:
+    st.session_state.chat_messages.append({"role": "user", "content": prompt})
+    with st.chat_message("user"):
+        st.markdown(prompt)
+
+    user_ctx = ""
+    if is_logged_in():
+        u = get_current_user()
+        user_ctx = (
+            f"user={u['username']}, tổng vốn={format_vnd(summary['total_principal'])}, "
+            f"giá trị tương lai={format_vnd(summary['total_future_value'])}"
+        )
+
+    with st.chat_message("assistant"):
+        with st.spinner("Đang phân tích..."):
+            try:
+                reply = ask_finsave_chatbot(
+                    st.session_state.chat_messages,
+                    user_context=user_ctx
+                )
+                st.markdown(reply)
+                st.session_state.chat_messages.append({"role": "assistant", "content": reply})
+            except Exception as e:
+                err_text = f"Lỗi Gemini API: {e}"
+                st.error(err_text)
+                st.session_state.chat_messages.append({"role": "assistant", "content": err_text})
 
 
 # =====================================================
