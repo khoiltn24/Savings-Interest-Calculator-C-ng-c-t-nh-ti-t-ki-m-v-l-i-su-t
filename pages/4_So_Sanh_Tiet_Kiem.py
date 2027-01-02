@@ -58,7 +58,6 @@ with col2:
         step=1
     )
 
-
 st.divider()
 
 
@@ -81,6 +80,13 @@ number_of_options = st.slider(
 )
 
 savings_options = []
+
+frequency_mapping = {
+    "Hàng tháng": 12,
+    "Hàng quý": 4,
+    "Nửa năm": 2,
+    "Hàng năm": 1
+}
 
 for i in range(number_of_options):
 
@@ -108,25 +114,20 @@ for i in range(number_of_options):
     with col3:
         frequency_label = st.selectbox(
             "Tần suất ghép lãi",
-            options=[
-                "Hàng tháng",
-                "Hàng quý",
-                "Nửa năm",
-                "Hàng năm"
-            ],
+            options=list(frequency_mapping.keys()),
             index=0,
             key=f"frequency_{i}"
         )
 
-    frequency_mapping = {
-        "Hàng tháng": 12,
-        "Hàng quý": 4,
-        "Nửa năm": 2,
-        "Hàng năm": 1
-    }
+    clean_name = bank_name.strip() or f"Phương án {i + 1}"
 
     savings_options.append({
-        "name": bank_name.strip() or f"Phương án {i + 1}",
+        # Bổ sung bank để tương thích với calculations.py
+        "bank": clean_name,
+
+        # Giữ name để tương thích với phần hiển thị kết quả
+        "name": clean_name,
+
         "annual_rate": annual_rate / 100,
         "compounds_per_year": frequency_mapping[frequency_label]
     })
@@ -153,12 +154,16 @@ if st.button(
             compounds_per_year=12
         )
 
-        st.session_state["comparison_results"] = results
-        st.session_state["comparison_inputs"] = {
-            "principal": principal,
-            "years": years,
-            "options": savings_options
-        }
+        if not results:
+            st.warning("Không có kết quả để so sánh.")
+        else:
+            st.session_state["comparison_results"] = results
+
+            st.session_state["comparison_inputs"] = {
+                "principal": principal,
+                "years": years,
+                "options": savings_options
+            }
 
     except Exception as e:
         st.error(f"Không thể thực hiện so sánh: {e}")
@@ -175,132 +180,151 @@ if "comparison_results" in st.session_state:
     st.divider()
     st.subheader("3. Kết quả so sánh")
 
-    # Convert results into DataFrame
     df = pd.DataFrame(results)
 
-    st.write("Bảng kết quả chi tiết:")
+    if df.empty:
+        st.warning("Không có dữ liệu kết quả.")
+    else:
 
-    st.dataframe(
-        df,
-        use_container_width=True,
-        hide_index=True
-    )
-
-    # Detect result columns returned by calculations.py
-    name_col = next(
-        (c for c in ["name", "bank_name", "option"] if c in df.columns),
-        None
-    )
-
-    future_col = next(
-        (
-            c for c in [
-                "future_value",
-                "final_amount",
-                "total_amount",
-                "amount"
-            ]
-            if c in df.columns
-        ),
-        None
-    )
-
-    interest_col = next(
-        (
-            c for c in [
-                "interest",
-                "total_interest",
-                "interest_earned"
-            ]
-            if c in df.columns
-        ),
-        None
-    )
-
-    if name_col and future_col:
-
-        df[future_col] = pd.to_numeric(
-            df[future_col],
-            errors="coerce"
+        # Chuẩn hóa tên phương án
+        name_col = next(
+            (
+                c for c in ["name", "bank", "bank_name", "option"]
+                if c in df.columns
+            ),
+            None
         )
 
-        best_option = df.loc[df[future_col].idxmax()]
-
-        st.success(
-            f"Phương án có tổng tiền cao nhất: "
-            f"{best_option[name_col]}"
+        future_col = next(
+            (
+                c for c in [
+                    "future_value",
+                    "final_amount",
+                    "total_amount",
+                    "amount"
+                ]
+                if c in df.columns
+            ),
+            None
         )
 
-        col1, col2 = st.columns(2)
+        interest_col = next(
+            (
+                c for c in [
+                    "interest",
+                    "total_interest",
+                    "interest_earned"
+                ]
+                if c in df.columns
+            ),
+            None
+        )
 
-        with col1:
-            st.metric(
-                "Tổng tiền nhận được cao nhất",
-                f"{best_option[future_col]:,.0f} VNĐ"
+        st.write("Bảng kết quả chi tiết:")
+
+        st.dataframe(
+            df,
+            use_container_width=True,
+            hide_index=True
+        )
+
+        if name_col and future_col:
+
+            df[future_col] = pd.to_numeric(
+                df[future_col],
+                errors="coerce"
             )
 
-        if interest_col:
-            with col2:
-                st.metric(
-                    "Tiền lãi cao nhất",
-                    f"{best_option[interest_col]:,.0f} VNĐ"
+            if interest_col:
+                df[interest_col] = pd.to_numeric(
+                    df[interest_col],
+                    errors="coerce"
                 )
 
-        # Comparison chart
-        st.subheader("4. Biểu đồ so sánh")
+            valid_df = df.dropna(subset=[future_col])
 
-        fig = px.bar(
-            df,
-            x=name_col,
-            y=future_col,
-            text_auto=".2s",
-            title="Tổng tiền nhận được theo từng phương án",
-            labels={
-                name_col: "Phương án",
-                future_col: "Tổng tiền (VNĐ)"
-            }
-        )
+            if not valid_df.empty:
 
-        fig.update_layout(
-            template="plotly_dark",
-            xaxis_title="Phương án tiết kiệm",
-            yaxis_title="Tổng tiền (VNĐ)"
-        )
+                best_option = valid_df.loc[
+                    valid_df[future_col].idxmax()
+                ]
 
-        st.plotly_chart(
-            fig,
-            use_container_width=True
-        )
+                st.success(
+                    f"Phương án có tổng tiền cao nhất: "
+                    f"{best_option[name_col]}"
+                )
 
-        # Interest comparison
-        if interest_col:
+                col1, col2 = st.columns(2)
 
-            fig_interest = px.bar(
-                df,
-                x=name_col,
-                y=interest_col,
-                text_auto=".2s",
-                title="So sánh tiền lãi",
-                labels={
-                    name_col: "Phương án",
-                    interest_col: "Tiền lãi (VNĐ)"
-                }
+                with col1:
+                    st.metric(
+                        "Tổng tiền nhận được cao nhất",
+                        f"{best_option[future_col]:,.0f} VNĐ"
+                    )
+
+                if interest_col:
+                    with col2:
+                        st.metric(
+                            "Tiền lãi cao nhất",
+                            f"{best_option[interest_col]:,.0f} VNĐ"
+                        )
+
+                st.subheader("4. Biểu đồ so sánh")
+
+                fig = px.bar(
+                    valid_df,
+                    x=name_col,
+                    y=future_col,
+                    text_auto=".2s",
+                    title="Tổng tiền nhận được theo từng phương án",
+                    labels={
+                        name_col: "Phương án",
+                        future_col: "Tổng tiền (VNĐ)"
+                    }
+                )
+
+                fig.update_layout(
+                    template="plotly_dark",
+                    xaxis_title="Phương án tiết kiệm",
+                    yaxis_title="Tổng tiền (VNĐ)"
+                )
+
+                st.plotly_chart(
+                    fig,
+                    use_container_width=True
+                )
+
+                if interest_col:
+
+                    fig_interest = px.bar(
+                        valid_df,
+                        x=name_col,
+                        y=interest_col,
+                        text_auto=".2s",
+                        title="So sánh tiền lãi",
+                        labels={
+                            name_col: "Phương án",
+                            interest_col: "Tiền lãi (VNĐ)"
+                        }
+                    )
+
+                    fig_interest.update_layout(
+                        template="plotly_dark"
+                    )
+
+                    st.plotly_chart(
+                        fig_interest,
+                        use_container_width=True
+                    )
+
+            else:
+                st.warning("Không tìm thấy giá trị tổng tiền hợp lệ.")
+
+        else:
+            st.warning(
+                "Kết quả chưa có đủ cột tên phương án và tổng tiền. "
+                "Cần kiểm tra hàm compare_savings() trong calculations.py."
             )
-
-            fig_interest.update_layout(
-                template="plotly_dark"
-            )
-
-            st.plotly_chart(
-                fig_interest,
-                use_container_width=True
-            )
-
-    else:
-        st.warning(
-            "Cấu trúc kết quả từ calculations.py chưa tương thích "
-            "với bảng so sánh. Cần kiểm tra hàm compare_savings()."
-        )
 
 
 # ==========================================
@@ -320,7 +344,6 @@ if "comparison_results" in st.session_state:
         ):
 
             user = get_current_user()
-
             inputs = st.session_state["comparison_inputs"]
 
             try:
@@ -329,14 +352,20 @@ if "comparison_results" in st.session_state:
 
                     result_name = result.get(
                         "name",
-                        result.get("bank_name", "Phương án tiết kiệm")
+                        result.get(
+                            "bank",
+                            result.get("bank_name", "Phương án tiết kiệm")
+                        )
                     )
 
                     future_value = result.get(
                         "future_value",
                         result.get(
                             "final_amount",
-                            result.get("total_amount", result.get("amount", 0))
+                            result.get(
+                                "total_amount",
+                                result.get("amount", 0)
+                            )
                         )
                     )
 
